@@ -40,6 +40,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -287,19 +292,18 @@ private fun Telemetry1App() {
             val frameTime = withFrameNanos { it }
             val elapsed = ((frameTime - startFrame).coerceAtLeast(0L) * playbackSpeed)
                 .toLong().coerceAtMost(totalDuration)
-            // Locate and interpolate the playhead on a worker thread.
-            val position = withContext(Dispatchers.Default) {
-                var low = 0
-                var high = offsets.lastIndex
-                while (low < high) {
-                    val middle = (low + high + 1) ushr 1
-                    if (offsets[middle] <= elapsed) low = middle else high = middle - 1
-                }
-                if (low >= offsets.lastIndex) low.toFloat()
-                else {
-                    val interval = (offsets[low + 1] - offsets[low]).coerceAtLeast(1L)
-                    low + ((elapsed - offsets[low]).toFloat() / interval).coerceIn(0f, 1f)
-                }
+            // This search is tiny (one lap of samples), so keep it on the
+            // animation frame instead of paying for a dispatcher hop every frame.
+            var low = 0
+            var high = offsets.lastIndex
+            while (low < high) {
+                val middle = (low + high + 1) ushr 1
+                if (offsets[middle] <= elapsed) low = middle else high = middle - 1
+            }
+            val position = if (low >= offsets.lastIndex) low.toFloat()
+            else {
+                val interval = (offsets[low + 1] - offsets[low]).coerceAtLeast(1L)
+                low + ((elapsed - offsets[low]).toFloat() / interval).coerceIn(0f, 1f)
             }
             playbackPosition = position
             val nearestIndex = position.roundToInt().coerceIn(0, offsets.lastIndex)
@@ -445,10 +449,6 @@ private fun Telemetry1App() {
                 }
 
                 item {
-                    CircuitMapPanel(circuitInfo, telemetry, playbackPosition)
-                }
-
-                item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -494,7 +494,15 @@ private fun Telemetry1App() {
                 lap = selectedLap,
                 sectorTimes = sessionSectorTimes,
                 driverNumber = selectedDriver?.number ?: -1,
-                elapsedSeconds = telemetry.getOrNull(playbackPosition.roundToInt().coerceIn(0, telemetry.lastIndex))?.let { (it.date.toEpochMilli() - telemetry.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0 } ?: 0.0,
+                elapsedSeconds = run {
+                    val p = playbackPosition.coerceIn(0f, telemetry.lastIndex.toFloat())
+                    val lo = p.toInt()
+                    val hi = (lo + 1).coerceAtMost(telemetry.lastIndex)
+                    val fraction = p - lo
+                    val a = telemetry[lo].date.toEpochMilli()
+                    val b = telemetry[hi].date.toEpochMilli()
+                    (a + ((b - a) * fraction).toLong() - telemetry.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
+                },
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
@@ -891,15 +899,44 @@ private fun CircuitMapPanel(info: CircuitInfo?, points: List<TelemetryPoint>, po
     val maxY = ys.maxOrNull() ?: return
     val spanX = (maxX - minX).takeIf { it > 0.0 } ?: 1.0
     val spanY = (maxY - minY).takeIf { it > 0.0 } ?: 1.0
-    val currentIndex = position.roundToInt().coerceIn(0, points.lastIndex)
-    val current = points[currentIndex]
-    val nearest = if (current.x != null && current.y != null) info.corners.minByOrNull { corner ->
-        val dx = (corner.x - current.x!!) / spanX
-        val dy = (corner.y - current.y!!) / spanY
+
+    val bounded = position.coerceIn(0f, points.lastIndex.toFloat())
+    val lower = bounded.toInt()
+    val upper = (lower + 1).coerceAtMost(points.lastIndex)
+    val fraction = bounded - lower
+    val a = points[lower]
+    val b = points[upper]
+    val currentX = if (a.x != null && b.x != null) a.x + (b.x - a.x) * fraction else a.x ?: b.x
+    val currentY = if (a.y != null && b.y != null) a.y + (b.y - a.y) * fraction else a.y ?: b.y
+    val nearest = if (currentX != null && currentY != null) info.corners.minByOrNull { corner ->
+        val dx = (corner.x - currentX) / spanX
+        val dy = (corner.y - currentY) / spanY
         dx * dx + dy * dy
     } else null
-    val elapsed = (current.date.toEpochMilli() - points.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
-    val sector1 = 0.0
+    val elapsed = (a.date.toEpochMilli() +
+        ((b.date.toEpochMilli() - a.date.toEpochMilli()) * fraction).toLong() -
+        points.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
+
+    val pulse = rememberInfiniteTransition(label = "car-marker-pulse")
+    val pulseScale by pulse.animateFloat(
+        initialValue = 0.75f,
+        targetValue = 1.65f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "car-marker-scale"
+    )
+    val pulseAlpha by pulse.animateFloat(
+        initialValue = 0.75f,
+        targetValue = 0.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "car-marker-alpha"
+    )
+
     val title = nearest?.let { "Near turn ${it.number}" } ?: "Circuit position"
     Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -931,12 +968,20 @@ private fun CircuitMapPanel(info: CircuitInfo?, points: List<TelemetryPoint>, po
                         }
                     )
                 }
-                if (current.x != null && current.y != null) {
-                    drawCircle(Color(0xFFFF4B54), 8.dp.toPx(), androidx.compose.ui.geometry.Offset(px(current.x!!), py(current.y!!)))
-                    drawCircle(Color.White, 3.dp.toPx(), androidx.compose.ui.geometry.Offset(px(current.x!!), py(current.y!!)))
+                if (currentX != null && currentY != null) {
+                    val center = androidx.compose.ui.geometry.Offset(px(currentX), py(currentY))
+                    val radius = 9.dp.toPx()
+                    drawCircle(
+                        color = Color(0xFF70DFFF).copy(alpha = pulseAlpha),
+                        radius = radius * pulseScale,
+                        center = center,
+                        style = Stroke(width = 2.dp.toPx())
+                    )
+                    drawCircle(Color(0xFF70DFFF), radius, center)
+                    drawCircle(Color.White.copy(alpha = 0.9f), 2.8.dp.toPx(), center)
                 }
             }
-            Text("Red marker = car · numbered markers = circuit turns", color = TextMuted, fontSize = 9.sp)
+            Text("Light-blue pulsing marker = car · numbered markers = circuit turns", color = TextMuted, fontSize = 9.sp)
         }
     }
 }
