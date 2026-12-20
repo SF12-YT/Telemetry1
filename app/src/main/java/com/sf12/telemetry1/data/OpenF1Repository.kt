@@ -183,6 +183,7 @@ class OpenF1Repository {
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
+            .header("User-Agent", "Telemetry1-Android/0.1.1")
             .get()
             .build()
 
@@ -191,8 +192,8 @@ class OpenF1Repository {
             if (!response.isSuccessful) {
                 val detail = when (response.code) {
                     429 -> "OpenF1 rate limit reached. Please wait a little before trying again."
-                    404 -> "No data was found for that selection."
-                    else -> "OpenF1 returned HTTP ${response.code}."
+                    404 -> "OpenF1 returned 404 for $endpoint. Request: $url. Response: ${body.take(180)}"
+                    else -> "OpenF1 returned HTTP ${response.code} for $endpoint. Request: $url. Response: ${body.take(180)}"
                 }
                 throw IOException(detail)
             }
