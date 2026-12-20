@@ -5,6 +5,7 @@ import android.graphics.Paint as NativePaint
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.offset
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
@@ -356,57 +357,7 @@ private fun Telemetry1App() {
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
-                Header()
-            }
-
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    SectionHeading("SESSION SELECTOR", "Choose a season, weekend and session")
-                    ChoiceField(
-                        label = "Season",
-                        value = selectedYear.toString(),
-                        options = (2023..2026).toList().reversed(),
-                        optionLabel = { it.toString() },
-                        onSelected = { selectedYear = it }
-                    )
-                    ChoiceField(
-                        label = "Grand Prix",
-                        value = selectedMeeting?.let { "${it.name} · ${it.location}" } ?: "Loading meetings…",
-                        options = meetings,
-                        optionLabel = { "${it.name} · ${it.location}" },
-                        onSelected = { selectedMeeting = it }
-                    )
-                    ChoiceField(
-                        label = "Session",
-                        value = selectedSession?.let { it.name } ?: "Select a session",
-                        options = sessions,
-                        optionLabel = { it.name },
-                        onSelected = { selectedSession = it }
-                    )
-                }
-            }
-
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        ChoiceField(
-                            label = "Driver",
-                            value = selectedDriver?.let { "${it.acronym} · ${it.teamName}" } ?: "Select driver",
-                            options = drivers,
-                            optionLabel = { "${it.acronym} · ${it.teamName}" },
-                            onSelected = { selectedDriver = it }
-                        )
-                    }
-                    Box(modifier = Modifier.weight(1f)) {
-                        ChoiceField(
-                            label = "Lap",
-                            value = selectedLap?.let { formatLap(it) } ?: "Select lap",
-                            options = laps,
-                            optionLabel = { formatLap(it) },
-                            onSelected = { selectedLap = it }
-                        )
-                    }
-                }
+                Header(onMenuClick = { drawerOpen = true })
             }
 
             if (loading) {
@@ -526,15 +477,41 @@ private fun Telemetry1App() {
                 position = playbackPosition,
                 driver = selectedDriver,
                 lap = selectedLap,
+                sectorTimes = sessionSectorTimes,
+                driverNumber = selectedDriver?.number ?: -1,
+                elapsedSeconds = telemetry.getOrNull(playbackPosition.roundToInt().coerceIn(0, telemetry.lastIndex))?.let { (it.date.toEpochMilli() - telemetry.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0 } ?: 0.0,
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
+        }
+        if (drawerOpen) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable { drawerOpen = false })
+        }
+        Box(
+            modifier = Modifier.align(Alignment.CenterStart)
+                .offset { IntOffset(if (drawerOpen) 0 else -1000, 0) }
+                .fillMaxHeight().width(310.dp)
+                .background(Color(0xFF10151D)).padding(18.dp)
+        ) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("SELECT SESSION", color = RacingRed, fontSize = 12.sp, fontWeight = FontWeight.Black, letterSpacing = 1.2.sp)
+                        Text("✕", color = TextPrimary, modifier = Modifier.clickable { drawerOpen = false }.padding(6.dp))
+                    }
+                }
+                item { ChoiceField("Season", selectedYear.toString(), (2023..2026).toList().reversed(), { it.toString() }) { selectedYear = it } }
+                item { ChoiceField("Grand Prix", selectedMeeting?.let { "${it.name} · ${it.location}" } ?: "Loading…", meetings, { "${it.name} · ${it.location}" }) { selectedMeeting = it } }
+                item { ChoiceField("Session", selectedSession?.name ?: "Select session", sessions, { it.name }) { selectedSession = it } }
+                item { ChoiceField("Driver", selectedDriver?.let { "${it.acronym} · ${it.teamName}" } ?: "Select driver", drivers, { "${it.acronym} · ${it.teamName}" }) { selectedDriver = it; drawerOpen = false } }
+                item { ChoiceField("Lap", selectedLap?.let { formatLap(it) } ?: "Select lap", laps, { formatLap(it) }) { selectedLap = it; drawerOpen = false } }
+            }
         }
         }
     }
 }
 
 @Composable
-private fun Header() {
+private fun Header(onMenuClick: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -574,13 +551,16 @@ private fun Header() {
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(7.dp))
-                .background(Color(0xFF27171C))
-                .padding(horizontal = 9.dp, vertical = 6.dp)
-        ) {
-            Text("BETA 0.1", color = Color(0xFFFF9298), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onMenuClick, shape = RoundedCornerShape(9.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                Text("☰", color = TextPrimary, fontSize = 17.sp)
+            }
+            Box(
+                modifier = Modifier.clip(RoundedCornerShape(7.dp)).background(Color(0xFF27171C))
+                    .padding(horizontal = 9.dp, vertical = 6.dp)
+            ) {
+                Text("BETA 0.1", color = Color(0xFFFF9298), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
