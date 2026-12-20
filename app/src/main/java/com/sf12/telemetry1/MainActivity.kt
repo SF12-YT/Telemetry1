@@ -82,6 +82,8 @@ import com.sf12.telemetry1.data.CircuitInfo
 import com.sf12.telemetry1.data.SessionSectorTime
 import com.sf12.telemetry1.data.TelemetryRepository
 import com.sf12.telemetry1.data.TelemetryPoint
+import com.sf12.telemetry1.data.RaceControlEvent
+import com.sf12.telemetry1.data.activeRaceControlFlag
 import java.security.KeyStore
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -211,6 +213,7 @@ private fun Telemetry1App() {
     var laps by remember { mutableStateOf(emptyList<F1Lap>()) }
     var selectedLap by remember { mutableStateOf<F1Lap?>(null) }
     var telemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
+    var raceControlEvents by remember { mutableStateOf(emptyList<RaceControlEvent>()) }
     var selectedMetrics by remember { mutableStateOf(setOf(TelemetryMetric.SPEED)) }
     var gridTelemetry by remember { mutableStateOf(emptyList<GridDriverTelemetry>()) }
     var gridLoading by remember { mutableStateOf(false) }
@@ -296,6 +299,20 @@ private fun Telemetry1App() {
             error = exception.message ?: "Could not load sessions."
         } finally {
             loading = false
+        }
+    }
+
+    LaunchedEffect(selectedMeeting?.key, selectedSession?.key) {
+        raceControlEvents = emptyList()
+        val meeting = selectedMeeting ?: return@LaunchedEffect
+        val session = selectedSession ?: return@LaunchedEffect
+        try {
+            raceControlEvents = repository.getRaceControlEvents(meeting, session)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Race-control data is supplementary; telemetry playback remains usable if unavailable.
+            raceControlEvents = emptyList()
         }
     }
 
@@ -827,6 +844,7 @@ private fun Telemetry1App() {
                 driver = selectedDriver,
                 lap = selectedLap,
                 benchmarks = sectorBenchmarks,
+                raceControlEvents = raceControlEvents,
                 elapsedSeconds = run {
                     val p = playbackPosition.coerceIn(0f, telemetry.lastIndex.toFloat())
                     val lo = p.toInt()
@@ -1456,6 +1474,7 @@ private fun BottomTelemetryDock(
     driver: F1Driver?,
     lap: F1Lap?,
     benchmarks: SectorBenchmarks,
+    raceControlEvents: List<RaceControlEvent>,
     elapsedSeconds: Double,
     modifier: Modifier = Modifier
 ) {
@@ -1499,6 +1518,15 @@ private fun BottomTelemetryDock(
             else -> "—"
         }
     }
+    val playbackInstant = a.date.plusMillis(
+        ((b.date.toEpochMilli() - a.date.toEpochMilli()) * fraction).toLong()
+    )
+    val activeFlag = activeRaceControlFlag(
+        events = raceControlEvents,
+        playbackTime = playbackInstant,
+        driverNumber = driver?.number ?: -1,
+        currentSector = activeSector + 1
+    )
     val sectorColour = (0..2).map { index ->
         val value = sectorValues[index]
         when {
@@ -1520,19 +1548,20 @@ private fun BottomTelemetryDock(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.weight(1.15f)) {
                     Text(driver?.acronym ?: "DRIVER", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
                     Text("LAP ${lap?.number ?: "—"}  ·  ${driver?.teamName.orEmpty()}", color = TextMuted, fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                RaceFlagBadge(flag = activeFlag?.flag)
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.weight(0.8f)) {
                     Text("${speed.roundToInt()}", color = Color(0xFFFF5A60), fontSize = 27.sp, fontWeight = FontWeight.Black)
                     Text("KM/H", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.weight(0.65f)) {
                     Text(if (gear > 0) "$gear" else "N", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Black)
                     Text("GEAR", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.weight(0.9f)) {
                     Text(compactNumber(rpm), color = Color(0xFF78B4FF), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                     Text("RPM", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 }
@@ -1595,6 +1624,47 @@ private fun BottomTelemetryDock(
                 Text("S2  ${sectorLabel[1]}", color = sectorColour[1], fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 Text("S3  ${sectorLabel[2]}", color = sectorColour[2], fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 Text(lap?.let { formatLapTime(it.durationSeconds) } ?: "—", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RaceFlagBadge(flag: String?) {
+    val normalized = flag?.uppercase()?.trim()
+    if (normalized !in setOf("RED", "YELLOW", "DOUBLE YELLOW", "GREEN", "CHEQUERED", "CHECKERED", "BLACK AND WHITE", "BLUE")) return
+
+    Box(
+        modifier = Modifier
+            .size(width = 27.dp, height = 22.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(Color(0xFF202631)),
+        contentAlignment = Alignment.Center
+    ) {
+        when (normalized) {
+            "RED" -> Box(Modifier.fillMaxSize().background(Color(0xFFD92D20)))
+            "YELLOW" -> Box(Modifier.fillMaxSize().background(Color(0xFFFACC15)))
+            "DOUBLE YELLOW" -> Row(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFFFD84D)))
+                Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFE8B923)))
+            }
+            "GREEN" -> Box(Modifier.fillMaxSize().background(Color(0xFF16A34A)))
+            "BLUE" -> Box(Modifier.fillMaxSize().background(Color(0xFF2563EB)))
+            "BLACK AND WHITE" -> Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxWidth().background(Color.White))
+                Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF111827)))
+            }
+            "CHEQUERED", "CHECKERED" -> Canvas(Modifier.fillMaxSize()) {
+                val cell = size.width / 4f
+                for (row in 0 until 4) {
+                    for (column in 0 until 4) {
+                        drawRect(
+                            color = if ((row + column) % 2 == 0) Color.White else Color(0xFF111827),
+                            topLeft = androidx.compose.ui.geometry.Offset(column * cell, row * cell),
+                            size = androidx.compose.ui.geometry.Size(cell, cell)
+                        )
+                    }
+                }
             }
         }
     }
