@@ -145,9 +145,10 @@ private fun Telemetry1App() {
     var isPlaying by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableStateOf(1.0f) }
     var autoplayNextLap by remember { mutableStateOf(false) }
-    var advancePlaybackOnLoad by remember { mutableStateOf(false) }
     var prefetchedLapNumber by remember { mutableIntStateOf(-1) }
     var prefetchedTelemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
+    var prefetchedPlaybackOffsets by remember { mutableStateOf(emptyList<Long>()) }
+    var timelineLapNumber by remember { mutableIntStateOf(-1) }
     var circuitInfo by remember { mutableStateOf<CircuitInfo?>(null) }
     var sessionSectorTimes by remember { mutableStateOf(emptyList<SessionSectorTime>()) }
     var sectorBenchmarks by remember { mutableStateOf(SectorBenchmarks()) }
@@ -291,8 +292,10 @@ private fun Telemetry1App() {
         if (nextLap != null && !(prefetchedLapNumber == nextLap.number && prefetchedTelemetry.isNotEmpty())) {
             try {
                 val prepared = repository.getTelemetry(session.key, driver.number, nextLap)
+                val preparedOffsets = withContext(Dispatchers.Default) { buildPlaybackOffsets(prepared) }
                 if (selectedLap?.number == currentLap.number) {
                     prefetchedTelemetry = prepared
+                    prefetchedPlaybackOffsets = preparedOffsets
                     prefetchedLapNumber = nextLap.number
                 }
             } catch (_: Exception) { }
@@ -305,23 +308,18 @@ private fun Telemetry1App() {
     LaunchedEffect(telemetry) {
         if (telemetry.isEmpty()) {
             playbackOffsets = emptyList()
+            timelineLapNumber = -1
             playbackPosition = 0f
             playbackIndex = 0
             isPlaying = false
-        } else {
-            // Prepare the timestamp timeline away from the UI thread.
-            playbackOffsets = withContext(Dispatchers.Default) {
-                val origin = telemetry.first().date.toEpochMilli()
-                telemetry.map { ((it.date.toEpochMilli() - origin).coerceAtLeast(0L)) * 1_000_000L }
-            }
+        } else if (timelineLapNumber != selectedLap?.number || playbackOffsets.size != telemetry.size) {
+            // Initial/manual lap loads prepare their timeline off the UI thread.
+            // Autoplay handoffs arrive with the next lap's timeline already cached.
+            playbackOffsets = withContext(Dispatchers.Default) { buildPlaybackOffsets(telemetry) }
+            timelineLapNumber = selectedLap?.number ?: -1
             playbackPosition = 0f
             playbackIndex = 0
-            if (advancePlaybackOnLoad) {
-                advancePlaybackOnLoad = false
-                isPlaying = true
-            } else {
-                isPlaying = false
-            }
+            isPlaying = false
         }
     }
 
@@ -329,11 +327,23 @@ private fun Telemetry1App() {
         if (!isPlaying || playbackOffsets.size < 2) return@LaunchedEffect
         val offsets = playbackOffsets
         val totalDuration = offsets.last().coerceAtLeast(1L)
+
+        // Anchor every playback run to the current fractional playhead. This
+        // preserves the exact position when speed changes or playback resumes.
+        val startPosition = playbackPosition.coerceIn(0f, offsets.lastIndex.toFloat())
+        val startLower = startPosition.toInt().coerceIn(0, offsets.lastIndex)
+        val startUpper = (startLower + 1).coerceAtMost(offsets.lastIndex)
+        val startFraction = startPosition - startLower
+        val startElapsed = offsets[startLower] +
+            ((offsets[startUpper] - offsets[startLower]) * startFraction).toLong()
+
         val startFrame = withFrameNanos { it }
         while (true) {
             val frameTime = withFrameNanos { it }
-            val elapsed = ((frameTime - startFrame).coerceAtLeast(0L) * playbackSpeed)
-                .toLong().coerceAtMost(totalDuration)
+            val frameDelta = (frameTime - startFrame).coerceAtLeast(0L)
+            val elapsed = (startElapsed + (frameDelta.toDouble() * playbackSpeed.toDouble()).toLong())
+                .coerceAtMost(totalDuration)
+
             // This search is tiny (one lap of samples), so keep it on the
             // animation frame instead of paying for a dispatcher hop every frame.
             var low = 0
@@ -354,11 +364,24 @@ private fun Telemetry1App() {
             if (elapsed >= totalDuration) {
                 val currentLapNumber = selectedLap?.number ?: Int.MAX_VALUE
                 val nextLap = if (autoplayNextLap) laps.firstOrNull { it.number > currentLapNumber } else null
-                if (nextLap != null && prefetchedLapNumber == nextLap.number && prefetchedTelemetry.isNotEmpty()) {
-                    advancePlaybackOnLoad = true
-                    isPlaying = false
-                    selectedLap = nextLap
+                val nextOffsets = prefetchedPlaybackOffsets
+                if (
+                    nextLap != null &&
+                    prefetchedLapNumber == nextLap.number &&
+                    prefetchedTelemetry.size >= 2 &&
+                    nextOffsets.size == prefetchedTelemetry.size
+                ) {
+                    // Swap the already-loaded samples and their prebuilt timeline
+                    // in one state update. Playback stays enabled across the lap.
+                    timelineLapNumber = nextLap.number
+                    playbackOffsets = nextOffsets
+                    playbackPosition = 0f
+                    playbackIndex = 0
                     telemetry = prefetchedTelemetry
+                    selectedLap = nextLap
+                    prefetchedLapNumber = -1
+                    prefetchedTelemetry = emptyList()
+                    prefetchedPlaybackOffsets = emptyList()
                 } else {
                     isPlaying = false
                     playbackPosition = offsets.lastIndex.toFloat()
@@ -373,6 +396,8 @@ private fun Telemetry1App() {
         val session = selectedSession ?: return@LaunchedEffect
         val driver = selectedDriver ?: return@LaunchedEffect
         val lap = selectedLap ?: return@LaunchedEffect
+        // An autoplay handoff has already installed this lap's samples and timeline.
+        if (timelineLapNumber == lap.number && telemetry.isNotEmpty()) return@LaunchedEffect
         loading = true
         loadingLabel = "Loading lap telemetry…"
         error = null
@@ -380,6 +405,7 @@ private fun Telemetry1App() {
         telemetry = readyTelemetry
         if (readyTelemetry.isNotEmpty()) {
             prefetchedTelemetry = emptyList()
+            prefetchedPlaybackOffsets = emptyList()
             prefetchedLapNumber = -1
         }
         try {
@@ -465,11 +491,12 @@ private fun Telemetry1App() {
                         speed = playbackSpeed,
                         autoplayNextLap = autoplayNextLap,
                         onAutoplayChange = { autoplayNextLap = it },
-                        onIndexChange = {
-                            playbackPosition = it.toFloat()
-                            playbackIndex = it
-                            isPlaying = false
+                        onIndexChange = { newPosition ->
+                            playbackPosition = newPosition.coerceIn(0f, telemetry.lastIndex.toFloat())
+                            playbackIndex = newPosition.roundToInt().coerceIn(0, telemetry.lastIndex)
                         },
+                        onScrubStart = { isPlaying = false },
+                        onScrubFinished = { resumePlayback -> if (resumePlayback) isPlaying = true },
                         onPlayPause = {
                             if (playbackPosition >= telemetry.lastIndex) {
                                 playbackPosition = 0f
@@ -515,7 +542,7 @@ private fun Telemetry1App() {
 
             item {
                 Text(
-                    "DATA SOURCE  ·  OpenF1 historical API",
+                    "DATA SOURCE  ·  TracingInsights historical archive",
                     color = TextMuted,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
@@ -876,12 +903,16 @@ private fun PlaybackPanel(
     speed: Float,
     autoplayNextLap: Boolean,
     onAutoplayChange: (Boolean) -> Unit,
-    onIndexChange: (Int) -> Unit,
+    onIndexChange: (Float) -> Unit,
+    onScrubStart: () -> Unit,
+    onScrubFinished: (Boolean) -> Unit,
     onPlayPause: () -> Unit,
     onRestart: () -> Unit,
     onSpeedChange: (Float) -> Unit
 ) {
     val index = position.roundToInt().coerceIn(0, points.lastIndex)
+    var isScrubbing by remember { mutableStateOf(false) }
+    var wasPlayingBeforeScrub by remember { mutableStateOf(false) }
     val current = points.getOrNull(index) ?: return
     val elapsed = (current.date.toEpochMilli() - points.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
     val total = (points.last().date.toEpochMilli() - points.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
@@ -897,7 +928,22 @@ private fun PlaybackPanel(
             }
             Slider(
                 value = position.coerceIn(0f, points.lastIndex.toFloat()),
-                onValueChange = { onIndexChange(it.roundToInt().coerceIn(0, points.lastIndex)) },
+                onValueChange = { newPosition ->
+                    if (!isScrubbing) {
+                        isScrubbing = true
+                        wasPlayingBeforeScrub = playing
+                        onScrubStart()
+                    }
+                    onIndexChange(newPosition)
+                },
+                onValueChangeFinished = {
+                    if (isScrubbing) {
+                        isScrubbing = false
+                        val resumePlayback = wasPlayingBeforeScrub
+                        wasPlayingBeforeScrub = false
+                        onScrubFinished(resumePlayback)
+                    }
+                },
                 valueRange = 0f..points.lastIndex.toFloat(),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -960,10 +1006,10 @@ private fun CircuitMapPanel(info: CircuitInfo?, points: List<TelemetryPoint>, po
 
     val pulse = rememberInfiniteTransition(label = "car-marker-pulse")
     val pulseScale by pulse.animateFloat(
-        initialValue = 0.75f,
-        targetValue = 1.65f,
+        initialValue = 0.88f,
+        targetValue = 1.5f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
+            animation = tween(durationMillis = 1900),
             repeatMode = RepeatMode.Restart
         ),
         label = "car-marker-scale"
@@ -972,7 +1018,7 @@ private fun CircuitMapPanel(info: CircuitInfo?, points: List<TelemetryPoint>, po
         initialValue = 0.75f,
         targetValue = 0.08f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
+            animation = tween(durationMillis = 1900),
             repeatMode = RepeatMode.Restart
         ),
         label = "car-marker-alpha"
@@ -997,16 +1043,73 @@ private fun CircuitMapPanel(info: CircuitInfo?, points: List<TelemetryPoint>, po
                     if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 drawPath(path, Color(0xFF657386), style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round))
-                info.corners.forEach { corner ->
-                    val center = androidx.compose.ui.geometry.Offset(px(corner.x), py(corner.y))
+                val markerPositions = info.corners.map { corner ->
+                    androidx.compose.ui.geometry.Offset(px(corner.x), py(corner.y))
+                }
+                markerPositions.forEach { center ->
                     drawCircle(Color(0xFFB9C2CF), 4.dp.toPx(), center)
-                    drawContext.canvas.nativeCanvas.drawText(
-                        corner.number.toString(), center.x + 5.dp.toPx(), center.y - 5.dp.toPx(),
-                        NativePaint().apply {
-                            color = android.graphics.Color.WHITE
-                            textSize = 10.sp.toPx()
-                            typeface = android.graphics.Typeface.DEFAULT_BOLD
+                }
+
+                // Place each turn label in the first free slot around its marker.
+                // This keeps tightly grouped corners readable instead of stacking text.
+                val nativeCanvas = drawContext.canvas.nativeCanvas
+                val labelPaint = NativePaint(NativePaint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.WHITE
+                    textSize = 10.sp.toPx()
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                }
+                val labelBackground = NativePaint(NativePaint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.argb(218, 20, 27, 37)
+                    style = NativePaint.Style.FILL
+                }
+                val labelPadding = 3.dp.toPx()
+                val labelHeight = labelPaint.fontMetrics.descent - labelPaint.fontMetrics.ascent + labelPadding * 2
+                val margin = 3.dp.toPx()
+                val directions = listOf(
+                    1f to -1f, -1f to -1f, 1f to 1f, -1f to 1f,
+                    0f to -1f, 0f to 1f, 1f to 0f, -1f to 0f
+                )
+                val placedLabels = mutableListOf<android.graphics.RectF>()
+
+                info.corners.forEachIndexed { cornerIndex, corner ->
+                    val center = markerPositions[cornerIndex]
+                    val label = corner.number.toString()
+                    val labelWidth = labelPaint.measureText(label) + labelPadding * 2
+                    val candidates = buildList {
+                        for (ring in 0..5) {
+                            val radius = (8f + ring * 7f).dp.toPx()
+                            directions.forEach { (dx, dy) ->
+                                val horizontalOffset = when {
+                                    dx < 0f -> -labelWidth
+                                    dx > 0f -> 0f
+                                    else -> -labelWidth / 2f
+                                }
+                                val verticalOffset = when {
+                                    dy < 0f -> -labelHeight
+                                    dy > 0f -> 0f
+                                    else -> -labelHeight / 2f
+                                }
+                                val left = (center.x + dx * radius + horizontalOffset)
+                                    .coerceIn(margin, (size.width - labelWidth - margin).coerceAtLeast(margin))
+                                val top = (center.y + dy * radius + verticalOffset)
+                                    .coerceIn(margin, (size.height - labelHeight - margin).coerceAtLeast(margin))
+                                add(android.graphics.RectF(left, top, left + labelWidth, top + labelHeight))
+                            }
                         }
+                    }
+                    val labelRect = candidates.firstOrNull { candidate ->
+                        placedLabels.none { android.graphics.RectF.intersects(it, candidate) } &&
+                            markerPositions.withIndex().none { (otherIndex, marker) ->
+                                otherIndex != cornerIndex && candidate.contains(marker.x, marker.y)
+                            }
+                    } ?: candidates.first()
+                    placedLabels.add(labelRect)
+                    nativeCanvas.drawRoundRect(labelRect, 4.dp.toPx(), 4.dp.toPx(), labelBackground)
+                    nativeCanvas.drawText(
+                        label,
+                        labelRect.left + labelPadding,
+                        labelRect.top + labelPadding - labelPaint.fontMetrics.ascent,
+                        labelPaint
                     )
                 }
                 if (currentX != null && currentY != null) {
@@ -1129,6 +1232,12 @@ private fun BottomTelemetryDock(
             }
         }
     }
+}
+
+private fun buildPlaybackOffsets(points: List<TelemetryPoint>): List<Long> {
+    if (points.isEmpty()) return emptyList()
+    val origin = points.first().date.toEpochMilli()
+    return points.map { ((it.date.toEpochMilli() - origin).coerceAtLeast(0L)) * 1_000_000L }
 }
 
 private fun formatLap(lap: F1Lap): String {
