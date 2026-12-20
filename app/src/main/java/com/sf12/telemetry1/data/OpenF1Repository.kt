@@ -85,7 +85,10 @@ data class TelemetryPoint(
     val accelerationY: Double? = null,
     val accelerationZ: Double? = null,
     val driverAhead: String? = null,
-    val distanceToDriverAhead: Double? = null
+    val distanceToDriverAhead: Double? = null,
+    // Non-null when the selected lap's brake channel has been overlaid from Blacktop.
+    // Preserve the raw provider value instead of assuming it is a percentage or Boolean.
+    val brakeValue: Double? = null
 )
 
 /**
