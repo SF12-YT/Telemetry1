@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -153,6 +154,17 @@ private fun Telemetry1App() {
     var sessionSectorTimes by remember { mutableStateOf(emptyList<SessionSectorTime>()) }
     var sectorBenchmarks by remember { mutableStateOf(SectorBenchmarks()) }
     var drawerOpen by remember { mutableStateOf(false) }
+
+    // Keep the running animation loop connected to current selections and preload state
+    // without cancelling it when the next lap is installed.
+    val latestPlaybackOffsets by rememberUpdatedState(playbackOffsets)
+    val latestPlaybackPosition by rememberUpdatedState(playbackPosition)
+    val latestAutoplayNextLap by rememberUpdatedState(autoplayNextLap)
+    val latestLaps by rememberUpdatedState(laps)
+    val latestSelectedLapNumber by rememberUpdatedState(selectedLap?.number)
+    val latestPrefetchedLapNumber by rememberUpdatedState(prefetchedLapNumber)
+    val latestPrefetchedTelemetry by rememberUpdatedState(prefetchedTelemetry)
+    val latestPrefetchedPlaybackOffsets by rememberUpdatedState(prefetchedPlaybackOffsets)
 
     var loading by remember { mutableStateOf(false) }
     var loadingLabel by remember { mutableStateOf("Loading season…") }
@@ -323,26 +335,23 @@ private fun Telemetry1App() {
         }
     }
 
-    LaunchedEffect(isPlaying, playbackOffsets, playbackSpeed) {
-        if (!isPlaying || playbackOffsets.size < 2) return@LaunchedEffect
-        val offsets = playbackOffsets
-        val totalDuration = offsets.last().coerceAtLeast(1L)
+    LaunchedEffect(isPlaying, playbackSpeed) {
+        if (!isPlaying || latestPlaybackOffsets.size < 2) return@LaunchedEffect
 
-        // Anchor every playback run to the current fractional playhead. This
-        // preserves the exact position when speed changes or playback resumes.
-        val startPosition = playbackPosition.coerceIn(0f, offsets.lastIndex.toFloat())
-        val startLower = startPosition.toInt().coerceIn(0, offsets.lastIndex)
-        val startUpper = (startLower + 1).coerceAtMost(offsets.lastIndex)
-        val startFraction = startPosition - startLower
-        val startElapsed = offsets[startLower] +
+        var offsets = latestPlaybackOffsets
+        var startPosition = latestPlaybackPosition.coerceIn(0f, offsets.lastIndex.toFloat())
+        var startLower = startPosition.toInt().coerceIn(0, offsets.lastIndex)
+        var startUpper = (startLower + 1).coerceAtMost(offsets.lastIndex)
+        var startFraction = startPosition - startLower
+        var baseElapsed = offsets[startLower] +
             ((offsets[startUpper] - offsets[startLower]) * startFraction).toLong()
+        var startFrame = withFrameNanos { it }
 
-        val startFrame = withFrameNanos { it }
         while (true) {
             val frameTime = withFrameNanos { it }
             val frameDelta = (frameTime - startFrame).coerceAtLeast(0L)
-            val elapsed = (startElapsed + (frameDelta.toDouble() * playbackSpeed.toDouble()).toLong())
-                .coerceAtMost(totalDuration)
+            val elapsed = (baseElapsed + (frameDelta.toDouble() * playbackSpeed.toDouble()).toLong())
+                .coerceAtMost(offsets.last().coerceAtLeast(1L))
 
             // This search is tiny (one lap of samples), so keep it on the
             // animation frame instead of paying for a dispatcher hop every frame.
@@ -361,33 +370,42 @@ private fun Telemetry1App() {
             val nearestIndex = position.roundToInt().coerceIn(0, offsets.lastIndex)
             if (nearestIndex != playbackIndex) playbackIndex = nearestIndex
 
-            if (elapsed >= totalDuration) {
-                val currentLapNumber = selectedLap?.number ?: Int.MAX_VALUE
-                val nextLap = if (autoplayNextLap) laps.firstOrNull { it.number > currentLapNumber } else null
-                val nextOffsets = prefetchedPlaybackOffsets
+            if (elapsed >= offsets.last().coerceAtLeast(1L)) {
+                val currentLapNumber = latestSelectedLapNumber ?: Int.MAX_VALUE
+                val nextLap = if (latestAutoplayNextLap) latestLaps.firstOrNull { it.number > currentLapNumber } else null
+                val nextTelemetry = latestPrefetchedTelemetry
+                val nextOffsets = latestPrefetchedPlaybackOffsets
                 if (
                     nextLap != null &&
-                    prefetchedLapNumber == nextLap.number &&
-                    prefetchedTelemetry.size >= 2 &&
-                    nextOffsets.size == prefetchedTelemetry.size
+                    latestPrefetchedLapNumber == nextLap.number &&
+                    nextTelemetry.size >= 2 &&
+                    nextOffsets.size == nextTelemetry.size
                 ) {
-                    // Swap the already-loaded samples and their prebuilt timeline
-                    // in one state update. Playback stays enabled across the lap.
+                    // Install the preloaded lap and continue this same frame loop.
+                    // No coroutine restart or extra frame is needed at the boundary.
                     timelineLapNumber = nextLap.number
                     playbackOffsets = nextOffsets
                     playbackPosition = 0f
                     playbackIndex = 0
-                    telemetry = prefetchedTelemetry
+                    telemetry = nextTelemetry
                     selectedLap = nextLap
                     prefetchedLapNumber = -1
                     prefetchedTelemetry = emptyList()
                     prefetchedPlaybackOffsets = emptyList()
+
+                    offsets = nextOffsets
+                    startPosition = 0f
+                    startLower = 0
+                    startUpper = minOf(1, offsets.lastIndex)
+                    startFraction = 0f
+                    baseElapsed = 0L
+                    startFrame = frameTime
                 } else {
                     isPlaying = false
                     playbackPosition = offsets.lastIndex.toFloat()
                     playbackIndex = offsets.lastIndex
+                    break
                 }
-                break
             }
         }
     }
