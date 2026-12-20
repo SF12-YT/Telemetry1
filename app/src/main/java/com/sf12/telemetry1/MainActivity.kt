@@ -74,6 +74,8 @@ import com.sf12.telemetry1.data.TelemetryPoint
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.withFrameNanos
 
@@ -180,9 +182,10 @@ private fun Telemetry1App() {
     }
 
     LaunchedEffect(selectedMeeting?.key) {
-        circuitInfo = selectedMeeting?.let { repository.getCircuitInfo(it.circuitInfoUrl) }
         val meeting = selectedMeeting ?: return@LaunchedEffect
         loading = true
+        val circuitDeferred = async { repository.getCircuitInfo(meeting.circuitInfoUrl) }
+
         loadingLabel = "Loading sessions…"
         error = null
         sessions = emptyList()
@@ -194,6 +197,7 @@ private fun Telemetry1App() {
         telemetry = emptyList()
         try {
             sessions = repository.getSessions(meeting.key)
+            circuitInfo = circuitDeferred.await()
             selectedSession = sessions.firstOrNull { it.name.equals("Race", ignoreCase = true) }
                 ?: sessions.lastOrNull()
             if (sessions.isEmpty()) error = "No sessions are available for this meeting."
@@ -227,10 +231,9 @@ private fun Telemetry1App() {
 
     LaunchedEffect(selectedSession?.key) {
         sessionSectorTimes = emptyList()
-        selectedSession?.key?.let { key -> try { sessionSectorTimes = repository.getSessionSectorTimes(key) } catch (_: Exception) { } }
         val session = selectedSession ?: return@LaunchedEffect
         loading = true
-        loadingLabel = "Loading driver list…"
+        loadingLabel = "Preparing session data…"
         error = null
         drivers = emptyList()
         selectedDriver = null
@@ -238,11 +241,18 @@ private fun Telemetry1App() {
         selectedLap = null
         telemetry = emptyList()
         try {
-            drivers = repository.getDrivers(session.key)
+            // These datasets are independent; fetch them together rather than
+            // making the driver list wait for every lap comparison record.
+            coroutineScope {
+                val driversRequest = async { repository.getDrivers(session.key) }
+                val sectorsRequest = async { repository.getSessionSectorTimes(session.key) }
+                drivers = driversRequest.await()
+                sessionSectorTimes = sectorsRequest.await()
+            }
             selectedDriver = drivers.firstOrNull()
             if (drivers.isEmpty()) error = "No driver data is available for this session."
         } catch (exception: Exception) {
-            error = exception.message ?: "Could not load drivers."
+            error = exception.message ?: "Could not load session data."
         } finally {
             loading = false
         }
@@ -268,24 +278,28 @@ private fun Telemetry1App() {
         }
     }
 
-    LaunchedEffect(autoplayNextLap, selectedSession?.key, selectedDriver?.number, selectedLap?.number, prefetchedLapNumber) {
-        if (!autoplayNextLap) {
-            prefetchedLapNumber = -1
-            prefetchedTelemetry = emptyList()
-            return@LaunchedEffect
-        }
+    LaunchedEffect(selectedSession?.key, selectedDriver?.number, selectedLap?.number, laps, prefetchedLapNumber) {
         val session = selectedSession ?: return@LaunchedEffect
         val driver = selectedDriver ?: return@LaunchedEffect
         val currentLap = selectedLap ?: return@LaunchedEffect
-        val nextLap = laps.firstOrNull { it.number > currentLap.number } ?: return@LaunchedEffect
-        if (prefetchedLapNumber == nextLap.number && prefetchedTelemetry.isNotEmpty()) return@LaunchedEffect
-        try {
-            val prepared = repository.getTelemetry(session.key, driver.number, nextLap)
-            if (selectedLap?.number == currentLap.number && autoplayNextLap) {
-                prefetchedTelemetry = prepared
-                prefetchedLapNumber = nextLap.number
-            }
-        } catch (_: Exception) { }
+        val nextLap = laps.firstOrNull { it.number > currentLap.number }
+        val previousLap = laps.lastOrNull { it.number < currentLap.number }
+
+        // Warm the adjacent-lap telemetry cache even when autoplay is off.
+        // Keep the next lap in memory for an instant autoplay hand-off; the
+        // previous lap is warmed in the repository's response cache.
+        if (nextLap != null && !(prefetchedLapNumber == nextLap.number && prefetchedTelemetry.isNotEmpty())) {
+            try {
+                val prepared = repository.getTelemetry(session.key, driver.number, nextLap)
+                if (selectedLap?.number == currentLap.number) {
+                    prefetchedTelemetry = prepared
+                    prefetchedLapNumber = nextLap.number
+                }
+            } catch (_: Exception) { }
+        }
+        if (previousLap != null) {
+            try { repository.getTelemetry(session.key, driver.number, previousLap) } catch (_: Exception) { }
+        }
     }
 
     LaunchedEffect(telemetry) {
