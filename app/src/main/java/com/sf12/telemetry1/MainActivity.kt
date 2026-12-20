@@ -35,6 +35,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,7 +60,9 @@ import com.sf12.telemetry1.data.OpenF1Repository
 import com.sf12.telemetry1.data.TelemetryPoint
 import java.util.Locale
 import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.withFrameNanos
 
 private val AppBackground = Color(0xFF090B0F)
 private val Panel = Color(0xFF141820)
@@ -116,8 +119,12 @@ private fun Telemetry1App() {
     var telemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
     var selectedMetric by remember { mutableStateOf(TelemetryMetric.SPEED) }
     var playbackIndex by remember { mutableIntStateOf(0) }
+    var playbackPosition by remember { mutableFloatStateOf(0f) }
+    var playbackOffsets by remember { mutableStateOf(emptyList<Long>()) }
     var isPlaying by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableStateOf(1.0f) }
+    var autoplayNextLap by remember { mutableStateOf(false) }
+    var advancePlaybackOnLoad by remember { mutableStateOf(false) }
 
     var loading by remember { mutableStateOf(false) }
     var loadingLabel by remember { mutableStateOf("Loading season…") }
@@ -213,21 +220,70 @@ private fun Telemetry1App() {
     }
 
     LaunchedEffect(telemetry) {
-        playbackIndex = 0
-        isPlaying = false
+        if (telemetry.isEmpty()) {
+            playbackOffsets = emptyList()
+            playbackPosition = 0f
+            playbackIndex = 0
+            isPlaying = false
+        } else {
+            // Prepare the timestamp timeline away from the UI thread.
+            playbackOffsets = withContext(Dispatchers.Default) {
+                val origin = telemetry.first().date.toEpochMilli()
+                telemetry.map { ((it.date.toEpochMilli() - origin).coerceAtLeast(0L)) * 1_000_000L }
+            }
+            playbackPosition = 0f
+            playbackIndex = 0
+            if (advancePlaybackOnLoad) {
+                advancePlaybackOnLoad = false
+                isPlaying = true
+            } else {
+                isPlaying = false
+            }
+        }
     }
 
-    LaunchedEffect(isPlaying, telemetry, playbackIndex, playbackSpeed) {
-        if (!isPlaying || telemetry.size < 2) return@LaunchedEffect
-        if (playbackIndex >= telemetry.lastIndex) {
-            isPlaying = false
-            return@LaunchedEffect
+    LaunchedEffect(isPlaying, playbackOffsets, playbackSpeed) {
+        if (!isPlaying || playbackOffsets.size < 2) return@LaunchedEffect
+        val offsets = playbackOffsets
+        val totalDuration = offsets.last().coerceAtLeast(1L)
+        val startFrame = withFrameNanos { it }
+        while (true) {
+            val frameTime = withFrameNanos { it }
+            val elapsed = ((frameTime - startFrame).coerceAtLeast(0L) * playbackSpeed)
+                .toLong().coerceAtMost(totalDuration)
+            // Locate and interpolate the playhead on a worker thread.
+            val position = withContext(Dispatchers.Default) {
+                var low = 0
+                var high = offsets.lastIndex
+                while (low < high) {
+                    val middle = (low + high + 1) ushr 1
+                    if (offsets[middle] <= elapsed) low = middle else high = middle - 1
+                }
+                if (low >= offsets.lastIndex) low.toFloat()
+                else {
+                    val interval = (offsets[low + 1] - offsets[low]).coerceAtLeast(1L)
+                    low + ((elapsed - offsets[low]).toFloat() / interval).coerceIn(0f, 1f)
+                }
+            }
+            playbackPosition = position
+            val nearestIndex = position.roundToInt().coerceIn(0, offsets.lastIndex)
+            if (nearestIndex != playbackIndex) playbackIndex = nearestIndex
+
+            if (elapsed >= totalDuration) {
+                val currentLapNumber = selectedLap?.number ?: Int.MAX_VALUE
+                val nextLap = if (autoplayNextLap) laps.firstOrNull { it.number > currentLapNumber } else null
+                if (nextLap != null) {
+                    advancePlaybackOnLoad = true
+                    isPlaying = false
+                    selectedLap = nextLap
+                } else {
+                    isPlaying = false
+                    playbackPosition = offsets.lastIndex.toFloat()
+                    playbackIndex = offsets.lastIndex
+                }
+                break
+            }
         }
-        val current = telemetry[playbackIndex].date
-        val next = telemetry[playbackIndex + 1].date
-        val recordedInterval = (next.toEpochMilli() - current.toEpochMilli()).coerceIn(20L, 500L)
-        delay((recordedInterval / playbackSpeed).toLong().coerceAtLeast(16L))
-        playbackIndex = (playbackIndex + 1).coerceAtMost(telemetry.lastIndex)
     }
 
     LaunchedEffect(selectedSession?.key, selectedDriver?.number, selectedLap?.number) {
@@ -254,13 +310,14 @@ private fun Telemetry1App() {
         modifier = Modifier.fillMaxSize(),
         color = AppBackground
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                 start = 18.dp,
                 top = 22.dp,
                 end = 18.dp,
-                bottom = 36.dp
+                bottom = 160.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -365,15 +422,28 @@ private fun Telemetry1App() {
                 item {
                     PlaybackPanel(
                         points = telemetry,
-                        index = playbackIndex,
+                        position = playbackPosition,
                         playing = isPlaying,
                         speed = playbackSpeed,
-                        onIndexChange = { playbackIndex = it; isPlaying = false },
+                        autoplayNextLap = autoplayNextLap,
+                        onAutoplayChange = { autoplayNextLap = it },
+                        onIndexChange = {
+                            playbackPosition = it.toFloat()
+                            playbackIndex = it
+                            isPlaying = false
+                        },
                         onPlayPause = {
-                            if (playbackIndex >= telemetry.lastIndex) playbackIndex = 0
+                            if (playbackPosition >= telemetry.lastIndex) {
+                                playbackPosition = 0f
+                                playbackIndex = 0
+                            }
                             isPlaying = !isPlaying
                         },
-                        onRestart = { playbackIndex = 0; isPlaying = false },
+                        onRestart = {
+                            playbackPosition = 0f
+                            playbackIndex = 0
+                            isPlaying = false
+                        },
                         onSpeedChange = { playbackSpeed = it }
                     )
                 }
@@ -395,13 +465,10 @@ private fun Telemetry1App() {
                                 )
                             }
                         }
-                        MetricChart(points = telemetry, metric = selectedMetric, playheadIndex = playbackIndex)
+                        MetricChart(points = telemetry, metric = selectedMetric, playheadPosition = playbackPosition)
                     }
                 }
 
-                item {
-                    TelemetryReadout(points = telemetry, currentPoint = telemetry.getOrNull(playbackIndex))
-                }
             }
 
             item {
@@ -418,6 +485,16 @@ private fun Telemetry1App() {
                     fontSize = 11.sp
                 )
             }
+        }
+        if (telemetry.isNotEmpty() && selectedLap != null) {
+            BottomTelemetryDock(
+                points = telemetry,
+                position = playbackPosition,
+                driver = selectedDriver,
+                lap = selectedLap,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
         }
     }
 }
@@ -627,7 +704,7 @@ private fun StatTile(label: String, value: String, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun MetricChart(points: List<TelemetryPoint>, metric: TelemetryMetric, playheadIndex: Int) {
+private fun MetricChart(points: List<TelemetryPoint>, metric: TelemetryMetric, playheadPosition: Float) {
     val values = points.map { point ->
         when (metric) {
             TelemetryMetric.SPEED -> point.speed
@@ -689,9 +766,12 @@ private fun MetricChart(points: List<TelemetryPoint>, metric: TelemetryMetric, p
                         color = metric.colour,
                         style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                     )
-                    val cursorIndex = playheadIndex.coerceIn(0, values.lastIndex)
+                    val cursorIndex = playheadPosition.coerceIn(0f, values.lastIndex.toFloat())
                     val cursorX = chartWidth * cursorIndex / (values.size - 1).toFloat()
-                    val cursorValue = values[cursorIndex]
+                    val lowerIndex = cursorIndex.toInt().coerceIn(0, values.lastIndex)
+                    val upperIndex = (lowerIndex + 1).coerceAtMost(values.lastIndex)
+                    val fraction = cursorIndex - lowerIndex
+                    val cursorValue = values[lowerIndex] + (values[upperIndex] - values[lowerIndex]) * fraction
                     val cursorY = chartHeight - (((cursorValue - minimum) / span).toFloat().coerceIn(0f, 1f)) * (chartHeight - 8.dp.toPx()) - 4.dp.toPx()
                     drawLine(color = Color.White.copy(alpha = 0.75f), start = androidx.compose.ui.geometry.Offset(cursorX, 0f), end = androidx.compose.ui.geometry.Offset(cursorX, chartHeight), strokeWidth = 1.dp.toPx())
                     drawCircle(color = Color.White, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(cursorX, cursorY))
@@ -713,28 +793,36 @@ private fun MetricChart(points: List<TelemetryPoint>, metric: TelemetryMetric, p
 @Composable
 private fun PlaybackPanel(
     points: List<TelemetryPoint>,
-    index: Int,
+    position: Float,
     playing: Boolean,
     speed: Float,
+    autoplayNextLap: Boolean,
+    onAutoplayChange: (Boolean) -> Unit,
     onIndexChange: (Int) -> Unit,
     onPlayPause: () -> Unit,
     onRestart: () -> Unit,
     onSpeedChange: (Float) -> Unit
 ) {
+    val index = position.roundToInt().coerceIn(0, points.lastIndex)
     val current = points.getOrNull(index) ?: return
     val elapsed = (current.date.toEpochMilli() - points.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
     val total = (points.last().date.toEpochMilli() - points.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
     val speedOptions = listOf(0.5f, 1.0f, 2.0f, 4.0f)
     Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text("LAP PLAYBACK", color = RacingRed, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp)
-                    Text("Synchronised telemetry timeline", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Smooth, synchronised timeline", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Text("${index + 1} / ${points.size}", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
-            Slider(value = index.toFloat(), onValueChange = { onIndexChange(it.roundToInt().coerceIn(0, points.lastIndex)) }, valueRange = 0f..points.lastIndex.toFloat(), modifier = Modifier.fillMaxWidth())
+            Slider(
+                value = position.coerceIn(0f, points.lastIndex.toFloat()),
+                onValueChange = { onIndexChange(it.roundToInt().coerceIn(0, points.lastIndex)) },
+                valueRange = 0f..points.lastIndex.toFloat(),
+                modifier = Modifier.fillMaxWidth()
+            )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(String.format(Locale.US, "%.2f s", elapsed), color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Text(String.format(Locale.US, "%.2f s", total), color = TextMuted, fontSize = 11.sp)
@@ -751,51 +839,86 @@ private fun PlaybackPanel(
                     FilterChip(selected = speed == option, onClick = { onSpeedChange(option) }, label = { Text("${option}x", fontSize = 10.sp) }, colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF4A2027), selectedLabelColor = Color.White, labelColor = TextMuted))
                 }
             }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("AUTOPLAY NEXT LAP", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Continue through the driver's next completed lap", color = TextMuted, fontSize = 9.sp)
+                }
+                androidx.compose.material3.Switch(checked = autoplayNextLap, onCheckedChange = onAutoplayChange)
+            }
         }
     }
 }
 
 @Composable
-private fun TelemetryReadout(points: List<TelemetryPoint>, currentPoint: TelemetryPoint?) {
-    val brakePercent = if (points.isEmpty()) 0 else (points.count { it.brake } * 100 / points.size)
-    val fullThrottlePercent = if (points.isEmpty()) 0 else (points.count { it.throttle >= 98.0 } * 100 / points.size)
-    val gears = points.map { it.gear }.filter { it in 1..8 }
-    val highestGear = gears.maxOrNull() ?: 0
-    val drsActive = points.count { it.drs in listOf(10, 12, 14) }
+private fun BottomTelemetryDock(
+    points: List<TelemetryPoint>,
+    position: Float,
+    driver: F1Driver?,
+    lap: F1Lap?,
+    modifier: Modifier = Modifier
+) {
+    if (points.isEmpty()) return
+    val bounded = position.coerceIn(0f, points.lastIndex.toFloat())
+    val lower = bounded.toInt()
+    val upper = (lower + 1).coerceAtMost(points.lastIndex)
+    val fraction = bounded - lower
+    val a = points[lower]
+    val b = points[upper]
+    val speed = a.speed + (b.speed - a.speed) * fraction
+    val throttle = a.throttle + (b.throttle - a.throttle) * fraction
+    val rpm = (a.rpm + (b.rpm - a.rpm) * fraction).roundToInt()
+    val gear = if (fraction < 0.5f) a.gear else b.gear
+    val brake = if (fraction < 0.5f) a.brake else b.brake
+    val drs = if (fraction < 0.5f) a.drs else b.drs
+    val drsActive = drs in listOf(10, 12, 14)
+    val sector = { value: Double? -> value?.let { String.format(Locale.US, "%.3f", it) } ?: "—" }
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Panel),
-        shape = RoundedCornerShape(16.dp)
+        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF10151D)),
+        shape = RoundedCornerShape(13.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 12.dp)
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SectionHeading("LAP READOUT", "Lap-wide statistics and live playback values")
-            if (currentPoint != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatTile("SPEED", "${currentPoint.speed.roundToInt()} km/h", Modifier.weight(1f))
-                    StatTile("THROTTLE", "${currentPoint.throttle.roundToInt()}%", Modifier.weight(1f))
-                    StatTile("GEAR", if (currentPoint.gear > 0) "${currentPoint.gear}" else "—", Modifier.weight(1f))
-                    StatTile("RPM", compactNumber(currentPoint.rpm), Modifier.weight(1f))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(driver?.acronym ?: "DRIVER", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                    Text("LAP ${lap?.number ?: "—"}  ·  ${driver?.teamName.orEmpty()}", color = TextMuted, fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatTile("BRAKE", if (currentPoint.brake) "ON" else "OFF", Modifier.weight(1f))
-                    StatTile("DRS", if (currentPoint.drs in listOf(10, 12, 14)) "ACTIVE" else "—", Modifier.weight(1f))
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text("${speed.roundToInt()}", color = Color(0xFFFF5A60), fontSize = 27.sp, fontWeight = FontWeight.Black)
+                    Text("KM/H", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(if (gear > 0) "$gear" else "N", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Black)
+                    Text("GEAR", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(compactNumber(rpm), color = Color(0xFF78B4FF), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("RPM", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatTile("BRAKE SAMPLES", "$brakePercent%", Modifier.weight(1f))
-                StatTile("FULL THROTTLE", "$fullThrottlePercent%", Modifier.weight(1f))
-                StatTile("TOP GEAR", if (highestGear > 0) "$highestGear" else "—", Modifier.weight(1f))
-                StatTile("DRS ACTIVE", "$drsActive", Modifier.weight(1f))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(4.dp)).background(PanelRaised)) {
+                    Box(modifier = Modifier.fillMaxWidth((throttle / 100.0).toFloat().coerceIn(0f, 1f)).height(5.dp).background(Color(0xFF42C9A5)))
+                }
+                Text("THR ${throttle.roundToInt()}%", color = Color(0xFF70DDBE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text(if (brake) "BRAKE" else "COAST", color = if (brake) Color(0xFFFF7379) else TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text(if (drsActive) "DRS" else "DRS —", color = if (drsActive) Color(0xFF70DDBE) else TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             }
-            Text(
-                "Brake is shown as on/off. DRS values are preserved from the source stream; only known active codes are counted here.",
-                color = TextMuted,
-                fontSize = 10.sp
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).background(PanelRaised).padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("S1  ${sector(lap?.sector1)}", color = Color(0xFFCF83F4), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text("S2  ${sector(lap?.sector2)}", color = Color(0xFFCF83F4), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text("S3  ${sector(lap?.sector3)}", color = Color(0xFFCF83F4), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text(lap?.let { formatLapTime(it.durationSeconds) } ?: "—", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
+            }
         }
     }
 }
