@@ -16,6 +16,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.OffsetDateTime
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -67,14 +68,42 @@ fun activeRaceControlFlag(
             else -> continue
         }
         if (event.flag.equals("CLEAR", ignoreCase = true)) {
-            states.remove(key)
+            when (scope) {
+                "TRACK" -> states.remove(ScopeKey("TRACK"))
+                "SECTOR" -> if (event.sector == null) {
+                    states.keys.filter { it.scope == "SECTOR" }.forEach(states::remove)
+                } else states.remove(key)
+                "DRIVER" -> if (event.driverNumber == null) {
+                    states.keys.filter { it.scope == "DRIVER" }.forEach(states::remove)
+                } else states.remove(key)
+            }
         } else if (event.flag.isNotBlank()) {
             states[key] = event
         }
     }
-    return states[ScopeKey("DRIVER", driver = driverNumber)]
-        ?: states[ScopeKey("SECTOR", sector = currentSector)]
-        ?: states[ScopeKey("TRACK")]
+    fun priority(flag: String): Int = when (flag.uppercase()) {
+        "RED" -> 100
+        "DOUBLE YELLOW" -> 90
+        "YELLOW" -> 80
+        "BLACK AND WHITE" -> 70
+        "BLUE" -> 60
+        "CHEQUERED", "CHECKERED" -> 50
+        "GREEN" -> 10
+        else -> 0
+    }
+    val applicable = states.values.filter { event ->
+        when (event.scope) {
+            "TRACK" -> true
+            "SECTOR" -> event.sector == currentSector
+            "DRIVER" -> event.driverNumber == driverNumber
+            else -> false
+        }
+    }
+    return applicable.maxWithOrNull(
+        compareBy<RaceControlEvent> { priority(it.flag) }
+            .thenBy { when (it.scope) { "DRIVER" -> 3; "SECTOR" -> 2; else -> 1 } }
+            .thenBy { it.date }
+    )
 }
 
 data class F1Session(
