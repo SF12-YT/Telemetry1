@@ -116,7 +116,8 @@ class Telemetry1BrakingEstimatorTest {
             val rpmFeature = (rpm / 12_000.0 - 0.75).coerceIn(-0.75, 0.75)
             val gearFeature = (gear - 5.0) / 3.0
             val decelG = 0.12 + 0.00012 * speedMs * speedMs +
-                0.035 * rpmFeature + 0.025 * gearFeature + if (drs > 0) 0.025 else 0.0
+                0.035 * rpmFeature + 0.025 * gearFeature +
+                if (drs > 0) 0.025 * (speedMs / 90.0) * (speedMs / 90.0) else 0.0
             val time = lapIndex * 100_000L + index * 270L
             val point = point(
                 timeMs = time,
