@@ -286,15 +286,31 @@ class TelemetryRepository {
         }
     }
 
-    suspend fun getGridTelemetry(sessionKey: Int, lapNumber: Int): List<GridDriverTelemetry> = coroutineScope {
+    suspend fun getGridTelemetry(sessionKey: Int, referenceTime: Instant): List<GridDriverTelemetry> = coroutineScope {
         val drivers = driversBySession[sessionKey] ?: getDrivers(sessionKey)
         val semaphore = Semaphore(4)
         drivers.map { driver ->
             async {
                 semaphore.withPermit {
                     try {
-                        val lap = getLaps(sessionKey, driver.number).firstOrNull { it.number == lapNumber }
-                        if (lap == null) null else GridDriverTelemetry(driver, getTelemetry(sessionKey, driver.number, lap))
+                        val laps = getLaps(sessionKey, driver.number)
+                        // Find the lap this driver was actually completing at the
+                        // reference session timestamp. Lap numbers are not a clock:
+                        // cars can be on different laps at the same instant.
+                        val lap = laps.minByOrNull { candidate ->
+                            val start = candidate.dateStart.toEpochMilli()
+                            val end = start + (candidate.durationSeconds * 1000.0).toLong()
+                            val target = referenceTime.toEpochMilli()
+                            when {
+                                target < start -> start - target
+                                target > end -> target - end
+                                else -> 0L
+                            }
+                        }
+                        if (lap == null) null else {
+                            val samples = getTelemetry(sessionKey, driver.number, lap)
+                            if (samples.isEmpty()) null else GridDriverTelemetry(driver, samples)
+                        }
                     } catch (_: Exception) {
                         null
                     }
