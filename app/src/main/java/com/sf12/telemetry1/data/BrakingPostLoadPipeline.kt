@@ -39,6 +39,7 @@ data class CachedCalibrationEntryV398(
     val calibrationId: String,
     val coastInputsDigest: String,
     val provenanceDigest: String,
+    val scope: CalibrationScopeKeyV398,
     val calibration: BrakeCalibration,
     val auditedSampleIndices: Set<Int> = emptySet()
 )
@@ -114,6 +115,7 @@ class BrakingPostLoadPipelineV398(
             calibrationId = resolvedScope.deterministicId(),
             coastInputsDigest = digest,
             provenanceDigest = provenance,
+            scope = resolvedScope,
             calibration = calibration.copy(),
             auditedSampleIndices = emptySet()
         )
@@ -129,6 +131,12 @@ class BrakingPostLoadPipelineV398(
         require(input.driverId.isNotBlank() && input.sessionId.isNotBlank() && input.lapId.isNotBlank())
         require(calibration.calibrationId.isNotBlank())
         require(calibration.provenanceDigest.isNotBlank())
+        require(calibration.calibrationId == calibration.scope.deterministicId())
+        require(
+            calibration.provenanceDigest == calibrationProvenanceDigestV398(
+                calibration.scope, calibration.calibration, calibration.auditedSampleIndices
+            )
+        )
 
         val rawSnapshot = input.samples.toList()
         val key = LapEstimateCacheKeyV398(
