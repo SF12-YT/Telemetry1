@@ -109,7 +109,16 @@ class TelemetryRepository {
         .callTimeout(45, TimeUnit.SECONDS)
         .build()
 
-    private val textCache = ConcurrentHashMap<String, String>()
+    private val textCache = object : LinkedHashMap<String, String>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > TEXT_CACHE_MAX_ENTRIES
+    }
+
+    private fun cachedText(url: String): String? = synchronized(textCache) { textCache[url] }
+
+    private fun cacheText(url: String, body: String) {
+        synchronized(textCache) { textCache[url] = body }
+    }
     private val meetingsByKey = ConcurrentHashMap<Int, Meeting>()
     private val sessionsByKey = ConcurrentHashMap<Int, F1Session>()
     private val driversBySession = ConcurrentHashMap<Int, List<F1Driver>>()
@@ -432,7 +441,7 @@ class TelemetryRepository {
     }
 
     private fun fetchTextBlocking(url: String): String {
-        textCache[url]?.let { return it }
+        cachedText(url)?.let { return it }
         val candidates = if (url.startsWith("https://cdn.jsdelivr.net/gh/TracingInsights/")) {
             listOf(url, url.replace("https://cdn.jsdelivr.net/gh/TracingInsights/", "https://raw.githubusercontent.com/TracingInsights/").replace("@main/", "/main/"))
         } else listOf(url)
@@ -449,7 +458,7 @@ class TelemetryRepository {
                 client.newCall(request).execute().use { response ->
                     val body = response.body?.string().orEmpty()
                     if (!response.isSuccessful) throw IOException("Data source returned HTTP ${response.code}: ${candidate.substringBefore('?')}")
-                    textCache[url] = body
+                    cacheText(url, body)
                     return body
                 }
             } catch (exception: Exception) {
@@ -458,6 +467,8 @@ class TelemetryRepository {
         }
         throw IOException(lastError?.message ?: "Could not download historical session data.")
     }
+
+    private companion object { const val TEXT_CACHE_MAX_ENTRIES = 128 }
 
     private fun parseInstant(value: String): Instant? = try {
         Instant.parse(value)
