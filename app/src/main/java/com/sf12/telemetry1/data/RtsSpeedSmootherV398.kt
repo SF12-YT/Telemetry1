@@ -118,7 +118,6 @@ class RtsSpeedSmootherV398(
         val smoothedCov = Array(count) { filteredCov[it].copyOf() }
         for (index in count - 2 downTo 0) {
             val dt = (points[index + 1].date.toEpochMilli() - points[index].date.toEpochMilli()) / 1_000.0
-            val f = transitions[index + 1]
             val pf = filteredCov[index]
             val pp = predictedCov[index + 1]
             val inverse = inverse2x2(pp)
@@ -126,8 +125,8 @@ class RtsSpeedSmootherV398(
 
             // C = P(filtered) * F' * inverse(P(predicted)).
             val pfFt = doubleArrayOf(
-                pf[0] + dt * pf[1], pf[2] + dt * pf[3],
-                pf[1], pf[3]
+                pf[0] + dt * pf[1], pf[1],
+                pf[2] + dt * pf[3], pf[3]
             )
             val gain = multiply2x2(pfFt, inverse)
             val deltaState = doubleArrayOf(
