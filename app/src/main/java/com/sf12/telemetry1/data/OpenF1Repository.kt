@@ -198,7 +198,7 @@ class TelemetryRepository {
                 if (number <= 0) continue
                 val date = dates?.stringAt(i)?.let(::parseInstant)
                     ?: Instant.EPOCH.plusMillis(((sessionTimes?.numberAt(i) ?: 0.0) * 1000.0).toLong())
-                val pitOut = dates?.stringAt(i)?.equals("None", true) == true
+                val pitOut = false
                 add(
                     F1Lap(
                         number = number,
@@ -209,9 +209,9 @@ class TelemetryRepository {
                         sector3 = s3?.numberAt(i),
                         isPitOutLap = pitOut,
                         compound = compounds?.stringAt(i)?.takeUnless { it == "None" },
-                        tyreLife = lives?.optInt(i)?.takeIf { lives.isNull(i).not() },
-                        stint = stints?.optInt(i)?.takeIf { stints.isNull(i).not() },
-                        position = positions?.optInt(i)?.takeIf { positions.isNull(i).not() }
+                        tyreLife = lives?.numberAt(i)?.toInt(),
+                        stint = stints?.numberAt(i)?.toInt(),
+                        position = positions?.numberAt(i)?.toInt()
                     )
                 )
             }
