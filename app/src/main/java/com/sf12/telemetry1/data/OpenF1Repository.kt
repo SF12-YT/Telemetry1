@@ -92,7 +92,9 @@ data class TelemetryPoint(
     // Experimental grip-envelope proxy; this is not measured pedal position.
     val brakingUtilisationPct: Double? = null,
     // Telemetry/model quality score, not a probability that the hydraulic pedal is pressed.
-    val brakingConfidencePct: Double? = null
+    val brakingConfidencePct: Double? = null,
+    // Approximate one-sigma uncertainty of estimated non-aero braking contribution, in G.
+    val brakingContributionUncertaintyG: Double? = null
 )
 
 /**
