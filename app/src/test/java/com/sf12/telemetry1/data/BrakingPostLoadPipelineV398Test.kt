@@ -1,0 +1,111 @@
+package com.sf12.telemetry1.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+
+class BrakingPostLoadPipelineV398Test {
+    @Test
+    fun provenanceFramesPreventDelimiterCollisions() {
+        val calibration = BrakeCalibration.fallback()
+        val first = CalibrationScopeKeyV398("driver|x", "session", "stint", "digest")
+        val second = CalibrationScopeKeyV398("driver", "x|session", "stint", "digest")
+
+        assertEquals(first.deterministicId(), second.deterministicId())
+        assertNotEquals(
+            calibrationProvenanceDigestV398(first, calibration, emptySet()),
+            calibrationProvenanceDigestV398(second, calibration, emptySet())
+        )
+    }
+
+    @Test
+    fun calibrationCacheHitsForSameInputsAndInvalidatesWhenInputsChange() {
+        val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
+        val scope = CalibrationScopeKeyV398("4", "session-1", "SESSION_ALL", "")
+        var calculations = 0
+
+        val first = pipeline.resolveCalibration(scope, listOf(points(180.0))) {
+            calculations++
+            BrakeCalibration.fallback()
+        }
+        val hit = pipeline.resolveCalibration(scope, listOf(points(180.0))) {
+            calculations++
+            BrakeCalibration.fallback()
+        }
+        val changed = pipeline.resolveCalibration(scope, listOf(points(170.0))) {
+            calculations++
+            BrakeCalibration.fallback().copy(c0 = 0.09)
+        }
+
+        assertEquals(2, calculations)
+        assertEquals(first.provenanceDigest, hit.provenanceDigest)
+        assertNotEquals(first.coastInputsDigest, changed.coastInputsDigest)
+    }
+
+    @Test
+    fun lapCacheKeySeparatesCalibrationProvenance() {
+        val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
+        val samples = points(180.0)
+        val firstCalibration = CachedCalibrationEntryV398(
+            "same-calibration-id", "coast-a", "provenance-a", BrakeCalibration.fallback()
+        )
+        val secondCalibration = firstCalibration.copy(provenanceDigest = "provenance-b")
+
+        val first = pipeline.estimateLap(LapTelemetryInputV398("4", "s1", "lap1", samples), firstCalibration)
+        val second = pipeline.estimateLap(LapTelemetryInputV398("4", "s1", "lap1", samples), secondCalibration)
+
+        assertNotEquals(first.key, second.key)
+        assertNotEquals(first.key.calibrationProvenanceDigest, second.key.calibrationProvenanceDigest)
+    }
+
+    @Test
+    fun discontinuitiesSplitSegmentsAndPreserveEverySample() {
+        val samples = listOf(
+            point(0L, 180.0),
+            point(270L, 178.0),
+            point(5_000L, 150.0),
+            point(5_270L, 148.0)
+        )
+        val ranges = splitOnDiscontinuitiesV398(samples, 2.0)
+
+        assertEquals(listOf(0 to 2, 2 to 4), ranges)
+        assertEquals(samples.size, ranges.sumOf { it.second - it.first })
+    }
+
+    @Test
+    fun cachedLapOutputIsReturnedOnRepeatedRequest() {
+        val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
+        val calibration = CachedCalibrationEntryV398(
+            "cal-id", "coast-digest", "provenance", BrakeCalibration.fallback()
+        )
+        val input = LapTelemetryInputV398("4", "session", "lap-2", points(180.0))
+
+        val first = pipeline.estimateLap(input, calibration)
+        val second = pipeline.estimateLap(input, calibration)
+
+        assertEquals(first.key, second.key)
+        assertEquals(first.samples, second.samples)
+        assertEquals(1 to 1, pipeline.cacheSizes())
+        assertTrue(first.segments.all { it.status == SegmentStatusV398.SUCCESS })
+    }
+
+    private fun points(speed: Double): List<TelemetryPoint> = listOf(
+        point(0L, speed),
+        point(270L, speed - 2.0),
+        point(540L, speed - 4.0)
+    )
+
+    private fun point(timeMs: Long, speed: Double) = TelemetryPoint(
+        date = Instant.EPOCH.plusMillis(timeMs),
+        speed = speed,
+        rpm = 9_000,
+        gear = 6,
+        throttle = 0.0,
+        brake = false,
+        drs = 0,
+        accelerationX = -9.80665,
+        accelerationY = 0.0
+    )
+}
