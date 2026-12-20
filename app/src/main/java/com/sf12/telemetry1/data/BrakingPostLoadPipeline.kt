@@ -4,6 +4,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.LinkedHashMap
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class CalibrationScopeKeyV398(
     val driverId: String,
@@ -84,49 +88,86 @@ class BrakingPostLoadPipelineV398(
 
     private data class CalibrationCacheKey(val scope: CalibrationScopeKeyV398, val coastInputsDigest: String)
 
+    // The monitor protects only the bounded maps and their provenance/epoch metadata.
+    // No calibration fitting or RTS work is performed while holding it.
+    private val cacheLock = Any()
     private val calibrationCache = object : LinkedHashMap<CalibrationCacheKey, CachedCalibrationEntryV398>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CalibrationCacheKey, CachedCalibrationEntryV398>?): Boolean =
             size > maxCalibrationEntries
     }
-
     private val lapCache = object : LinkedHashMap<LapEstimateCacheKeyV398, CachedLapBrakingEntryV398>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LapEstimateCacheKeyV398, CachedLapBrakingEntryV398>?): Boolean =
             size > maxLapEntries
     }
+    private val calibrationEpochs = HashMap<String, Long>()
+    private val publishedCalibrationProvenance = HashMap<String, String>()
+    private val calibrationStripes = Array(16) { Mutex() }
+    private val lapStripes = Array(32) { Mutex() }
 
-    @Synchronized
-    fun resolveCalibration(
+    // Lightweight aggregate diagnostics; no per-sample instrumentation or allocations.
+    private var calibrationWaitNanos = 0L
+    private var lapWaitNanos = 0L
+    private var calibrationComputeNanos = 0L
+    private var lapComputeNanos = 0L
+    private var calibrationContentionEvents = 0L
+    private var lapContentionEvents = 0L
+
+    suspend fun resolveCalibration(
         scope: CalibrationScopeKeyV398,
         coastInputs: List<List<TelemetryPoint>>,
         calibrate: () -> BrakeCalibration
     ): CachedCalibrationEntryV398 {
+        currentCoroutineContext().ensureActive()
         val digest = telemetryDigestV398(coastInputs.flatten())
         val resolvedScope = scope.copy(coastInputsDigest = digest)
         val cacheKey = CalibrationCacheKey(resolvedScope, digest)
-        calibrationCache[cacheKey]?.let {
-            return it.copy(auditedSampleIndices = it.auditedSampleIndices.toSet())
-        }
+        val stripe = calibrationStripes[(cacheKey.hashCode() and Int.MAX_VALUE) % calibrationStripes.size]
+        val waitStart = System.nanoTime()
+        val contended = !stripe.tryLock()
+        if (contended) stripe.lock()
+        val acquired = System.nanoTime()
+        if (contended) calibrationContentionEvents++
+        calibrationWaitNanos += (acquired - waitStart).coerceAtLeast(0L)
+        try {
+            currentCoroutineContext().ensureActive()
+            synchronized(cacheLock) {
+                calibrationCache[cacheKey]?.let {
+                    return it.copy(auditedSampleIndices = it.auditedSampleIndices.toSet())
+                }
+            }
 
-        val calibration = calibrate()
-        validateCalibration(calibration)
-        val provenance = calibrationProvenanceDigestV398(resolvedScope, calibration, emptySet())
-        val entry = CachedCalibrationEntryV398(
-            calibrationId = resolvedScope.deterministicId(),
-            coastInputsDigest = digest,
-            provenanceDigest = provenance,
-            scope = resolvedScope,
-            calibration = calibration.copy(),
-            auditedSampleIndices = emptySet()
-        )
-        calibrationCache[cacheKey] = entry
-        return entry.copy(auditedSampleIndices = entry.auditedSampleIndices.toSet())
+            val computeStart = System.nanoTime()
+            val calibration = calibrate()
+            calibrationComputeNanos += (System.nanoTime() - computeStart).coerceAtLeast(0L)
+            validateCalibration(calibration)
+            val provenance = calibrationProvenanceDigestV398(resolvedScope, calibration, emptySet())
+            val entry = CachedCalibrationEntryV398(
+                calibrationId = resolvedScope.deterministicId(),
+                coastInputsDigest = digest,
+                provenanceDigest = provenance,
+                scope = resolvedScope,
+                calibration = calibration.copy(),
+                auditedSampleIndices = emptySet()
+            )
+            currentCoroutineContext().ensureActive()
+            synchronized(cacheLock) {
+                // Publish the entry and its epoch/provenance as one atomic state change.
+                calibrationCache[cacheKey] = entry
+                val id = entry.calibrationId
+                calibrationEpochs[id] = (calibrationEpochs[id] ?: 0L) + 1L
+                publishedCalibrationProvenance[id] = entry.provenanceDigest
+            }
+            return entry.copy(auditedSampleIndices = entry.auditedSampleIndices.toSet())
+        } finally {
+            stripe.unlock()
+        }
     }
 
-    @Synchronized
-    fun estimateLap(
+    suspend fun estimateLap(
         input: LapTelemetryInputV398,
         calibration: CachedCalibrationEntryV398
     ): CachedLapBrakingEntryV398 {
+        currentCoroutineContext().ensureActive()
         require(input.driverId.isNotBlank() && input.sessionId.isNotBlank() && input.lapId.isNotBlank())
         require(calibration.calibrationId.isNotBlank())
         require(calibration.provenanceDigest.isNotBlank())
@@ -142,67 +183,134 @@ class BrakingPostLoadPipelineV398(
         )
 
         val rawSnapshot = input.samples.toList()
+        val id = calibration.calibrationId
+        // Capture a consistent epoch/provenance snapshot. An externally supplied
+        // calibration is registered only when no newer publication is known.
+        val (expectedEpoch, calibrationIsCurrent) = synchronized(cacheLock) {
+            val published = publishedCalibrationProvenance[id]
+            if (published == null) {
+                publishedCalibrationProvenance[id] = calibration.provenanceDigest
+                calibrationEpochs.putIfAbsent(id, 0L)
+            }
+            (calibrationEpochs[id] ?: 0L) to
+                (publishedCalibrationProvenance[id] == calibration.provenanceDigest)
+        }
+
         val key = LapEstimateCacheKeyV398(
             driverId = input.driverId,
             sessionId = input.sessionId,
             lapId = input.lapId,
             lapTelemetryDigest = telemetryDigestV398(rawSnapshot),
-            calibrationId = calibration.calibrationId,
+            calibrationId = id,
             calibrationProvenanceDigest = calibration.provenanceDigest,
             estimatorVersion = ESTIMATOR_VERSION_V398 + "-gap-" + maxGapSeconds.toBits().toString()
         )
-        lapCache[key]?.let {
-            return it.copy(samples = it.samples.toList(), segments = it.segments.toList())
-        }
-
-        val estimated = rawSnapshot.toMutableList()
-        val metadata = ArrayList<BrakingSegmentMetaV398>()
-        for ((start, endExclusive) in splitOnDiscontinuitiesV398(rawSnapshot, maxGapSeconds)) {
-            val segment = rawSnapshot.subList(start, endExclusive)
-            try {
-                val result = estimator.estimateLapRts(segment, calibration.calibration)
-                if (result.size != segment.size || result.any { point ->
-                    listOfNotNull(
-                        point.residualDecelerationG,
-                        point.brakingUtilisationPct,
-                        point.brakingConfidencePct,
-                        point.brakingContributionUncertaintyG
-                    ).any { !it.isFinite() }
-                }) {
-                    throw BrakingNumericalExceptionV398("Estimator returned invalid segment output")
+        val stripe = lapStripes[(key.hashCode() and Int.MAX_VALUE) % lapStripes.size]
+        val waitStart = System.nanoTime()
+        val contended = !stripe.tryLock()
+        if (contended) stripe.lock()
+        val acquired = System.nanoTime()
+        if (contended) lapContentionEvents++
+        lapWaitNanos += (acquired - waitStart).coerceAtLeast(0L)
+        try {
+            currentCoroutineContext().ensureActive()
+            synchronized(cacheLock) {
+                if (calibrationIsCurrent &&
+                    publishedCalibrationProvenance[id] == calibration.provenanceDigest &&
+                    (calibrationEpochs[id] ?: 0L) == expectedEpoch
+                ) {
+                    lapCache[key]?.let {
+                        return it.copy(samples = it.samples.toList(), segments = it.segments.toList())
+                    }
                 }
-                for (offset in result.indices) estimated[start + offset] = result[offset]
-                metadata += BrakingSegmentMetaV398(start, endExclusive, SegmentStatusV398.SUCCESS)
-            } catch (failure: BrakingNumericalExceptionV398) {
-                // Programming and contract exceptions are deliberately not swallowed.
-                metadata += BrakingSegmentMetaV398(
-                    start, endExclusive, SegmentStatusV398.NUMERICAL_FAILURE,
-                    failure.message ?: "Numerical estimation failure"
-                )
+            }
+
+            val computeStart = System.nanoTime()
+            val estimated = rawSnapshot.toMutableList()
+            val metadata = ArrayList<BrakingSegmentMetaV398>()
+            for ((start, endExclusive) in splitOnDiscontinuitiesV398(rawSnapshot, maxGapSeconds)) {
+                currentCoroutineContext().ensureActive()
+                val segment = rawSnapshot.subList(start, endExclusive)
+                try {
+                    val result = estimator.estimateLapRts(segment, calibration.calibration)
+                    if (result.size != segment.size || result.any { point ->
+                        listOfNotNull(
+                            point.residualDecelerationG,
+                            point.brakingUtilisationPct,
+                            point.brakingConfidencePct,
+                            point.brakingContributionUncertaintyG
+                        ).any { !it.isFinite() }
+                    }) {
+                        throw BrakingNumericalExceptionV398("Estimator returned invalid segment output")
+                    }
+                    for (offset in result.indices) estimated[start + offset] = result[offset]
+                    metadata += BrakingSegmentMetaV398(start, endExclusive, SegmentStatusV398.SUCCESS)
+                } catch (failure: BrakingNumericalExceptionV398) {
+                    // Programming and contract exceptions are deliberately not swallowed.
+                    metadata += BrakingSegmentMetaV398(
+                        start, endExclusive, SegmentStatusV398.NUMERICAL_FAILURE,
+                        failure.message ?: "Numerical estimation failure"
+                    )
+                }
+            }
+            lapComputeNanos += (System.nanoTime() - computeStart).coerceAtLeast(0L)
+
+            val entry = CachedLapBrakingEntryV398(key, estimated.toList(), metadata.toList())
+            currentCoroutineContext().ensureActive()
+            synchronized(cacheLock) {
+                // Epoch comparison and insertion are atomic relative to calibration publication.
+                if (calibrationIsCurrent &&
+                    publishedCalibrationProvenance[id] == calibration.provenanceDigest &&
+                    (calibrationEpochs[id] ?: 0L) == expectedEpoch
+                ) {
+                    lapCache[key] = entry
+                }
+            }
+            return entry.copy(samples = entry.samples.toList(), segments = entry.segments.toList())
+        } finally {
+            stripe.unlock()
+        }
+    }
+
+    fun invalidateLapEstimatesForCalibration(calibrationId: String) {
+        synchronized(cacheLock) {
+            calibrationEpochs[calibrationId] = (calibrationEpochs[calibrationId] ?: 0L) + 1L
+            val iterator = lapCache.keys.iterator()
+            while (iterator.hasNext()) {
+                if (iterator.next().calibrationId == calibrationId) iterator.remove()
             }
         }
-
-        val entry = CachedLapBrakingEntryV398(key, estimated.toList(), metadata.toList())
-        lapCache[key] = entry
-        return entry.copy(samples = entry.samples.toList(), segments = entry.segments.toList())
     }
 
-    @Synchronized
-    fun invalidateLapEstimatesForCalibration(calibrationId: String) {
-        val iterator = lapCache.keys.iterator()
-        while (iterator.hasNext()) {
-            if (iterator.next().calibrationId == calibrationId) iterator.remove()
+    fun clear() {
+        synchronized(cacheLock) {
+            calibrationCache.clear()
+            lapCache.clear()
+            calibrationEpochs.clear()
+            publishedCalibrationProvenance.clear()
         }
     }
 
-    @Synchronized
-    fun clear() {
-        calibrationCache.clear()
-        lapCache.clear()
+    fun cacheSizes(): Pair<Int, Int> = synchronized(cacheLock) {
+        calibrationCache.size to lapCache.size
     }
 
-    @Synchronized
-    fun cacheSizes(): Pair<Int, Int> = calibrationCache.size to lapCache.size
+    data class PerformanceSnapshot(
+        val calibrationWaitNanos: Long,
+        val lapWaitNanos: Long,
+        val calibrationComputeNanos: Long,
+        val lapComputeNanos: Long,
+        val calibrationContentionEvents: Long,
+        val lapContentionEvents: Long
+    )
+
+    fun performanceSnapshot(): PerformanceSnapshot = synchronized(cacheLock) {
+        PerformanceSnapshot(
+            calibrationWaitNanos, lapWaitNanos,
+            calibrationComputeNanos, lapComputeNanos,
+            calibrationContentionEvents, lapContentionEvents
+        )
+    }
 
     private fun validateCalibration(value: BrakeCalibration) {
         require(value.c0.isFinite() && value.c2.isFinite())
