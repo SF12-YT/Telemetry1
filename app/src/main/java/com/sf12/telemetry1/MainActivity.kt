@@ -438,6 +438,10 @@ private fun Telemetry1App() {
                 }
 
                 item {
+                    CircuitMapPanel(circuitInfo, telemetry, playbackPosition)
+                }
+
+                item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -936,6 +940,9 @@ private fun BottomTelemetryDock(
     position: Float,
     driver: F1Driver?,
     lap: F1Lap?,
+    sectorTimes: List<SessionSectorTime>,
+    driverNumber: Int,
+    elapsedSeconds: Double,
     modifier: Modifier = Modifier
 ) {
     if (points.isEmpty()) return
@@ -952,7 +959,44 @@ private fun BottomTelemetryDock(
     val brake = if (fraction < 0.5f) a.brake else b.brake
     val drs = if (fraction < 0.5f) a.drs else b.drs
     val drsActive = drs in listOf(10, 12, 14)
-    val sector = { value: Double? -> value?.let { String.format(Locale.US, "%.3f", it) } ?: "—" }
+    val sectorValues = listOf(lap?.sector1, lap?.sector2, lap?.sector3)
+    val personalBest = (1..3).map { sector ->
+        sectorTimes.filter { it.driverNumber == driverNumber }.mapNotNull { row ->
+            when (sector) { 1 -> row.sector1; 2 -> row.sector2; else -> row.sector3 }
+        }.minOrNull()
+    }
+    val sessionBest = (1..3).map { sector ->
+        sectorTimes.mapNotNull { row ->
+            when (sector) { 1 -> row.sector1; 2 -> row.sector2; else -> row.sector3 }
+        }.minOrNull()
+    }
+    val sector1 = lap?.sector1 ?: 0.0
+    val sector2 = lap?.sector2 ?: 0.0
+    val sector3 = lap?.sector3 ?: 0.0
+    val activeSector = when {
+        elapsedSeconds < sector1 -> 0
+        elapsedSeconds < sector1 + sector2 -> 1
+        else -> 2
+    }
+    val sectorEnd = listOf(sector1, sector1 + sector2, sector1 + sector2 + sector3)
+    val sectorStart = listOf(0.0, sector1, sector1 + sector2)
+    val sectorLabel = (0..2).map { index ->
+        val value = sectorValues[index]
+        when {
+            value != null && elapsedSeconds >= sectorEnd[index] -> String.format(Locale.US, "%.3f", value)
+            index == activeSector -> String.format(Locale.US, "%.3f", (elapsedSeconds - sectorStart[index]).coerceAtLeast(0.0))
+            else -> "—"
+        }
+    }
+    val sectorColour = (0..2).map { index ->
+        val value = sectorValues[index]
+        when {
+            value == null || elapsedSeconds < sectorEnd[index] -> if (index == activeSector) Color.White else TextMuted
+            sessionBest[index] != null && value <= sessionBest[index]!! + 0.001 -> Color(0xFFB66CFF)
+            personalBest[index] != null && value <= personalBest[index]!! + 0.001 -> Color(0xFF45D483)
+            else -> Color(0xFFFFD34E)
+        }
+    }
 
     Card(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -994,9 +1038,9 @@ private fun BottomTelemetryDock(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).background(PanelRaised).padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("S1  ${sector(lap?.sector1)}", color = Color(0xFFCF83F4), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Text("S2  ${sector(lap?.sector2)}", color = Color(0xFFCF83F4), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Text("S3  ${sector(lap?.sector3)}", color = Color(0xFFCF83F4), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text("S1  ${sectorLabel[0]}", color = sectorColour[0], fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text("S2  ${sectorLabel[1]}", color = sectorColour[1], fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text("S3  ${sectorLabel[2]}", color = sectorColour[2], fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 Text(lap?.let { formatLapTime(it.durationSeconds) } ?: "—", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
             }
         }
