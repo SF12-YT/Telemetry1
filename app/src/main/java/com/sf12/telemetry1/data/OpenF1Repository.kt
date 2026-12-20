@@ -34,6 +34,49 @@ data class CircuitInfo(val corners: List<CircuitCorner>, val rotation: Double)
 
 data class SessionSectorTime(val driverNumber: Int, val sector1: Double?, val sector2: Double?, val sector3: Double?)
 
+data class RaceControlEvent(
+    val date: Instant,
+    val flag: String,
+    val scope: String,
+    val sector: Int?,
+    val driverNumber: Int?,
+    val category: String,
+    val message: String
+)
+
+private data class OpenF1SessionMatch(
+    val sessionKey: Int,
+    val meetingName: String,
+    val sessionName: String
+)
+
+fun activeRaceControlFlag(
+    events: List<RaceControlEvent>,
+    playbackTime: Instant,
+    driverNumber: Int,
+    currentSector: Int
+): RaceControlEvent? {
+    data class ScopeKey(val scope: String, val sector: Int? = null, val driver: Int? = null)
+    val states = LinkedHashMap<ScopeKey, RaceControlEvent>()
+    for (event in events.asSequence().filter { !it.date.isAfter(playbackTime) }.sortedBy { it.date }) {
+        val scope = event.scope.trim().uppercase()
+        val key = when (scope) {
+            "TRACK" -> ScopeKey("TRACK")
+            "SECTOR" -> ScopeKey("SECTOR", sector = event.sector)
+            "DRIVER" -> ScopeKey("DRIVER", driver = event.driverNumber)
+            else -> continue
+        }
+        if (event.flag.equals("CLEAR", ignoreCase = true)) {
+            states.remove(key)
+        } else if (event.flag.isNotBlank()) {
+            states[key] = event
+        }
+    }
+    return states[ScopeKey("DRIVER", driver = driverNumber)]
+        ?: states[ScopeKey("SECTOR", sector = currentSector)]
+        ?: states[ScopeKey("TRACK")]
+}
+
 data class F1Session(
     val key: Int,
     val name: String,
@@ -269,6 +312,59 @@ class TelemetryRepository {
             }
         }
     }
+
+    suspend fun getRaceControlEvents(meeting: Meeting, session: F1Session): List<RaceControlEvent> {
+        if (session.year < 2023) return emptyList()
+
+        val sessionName = session.name.trim()
+        val sessionsUrl = "https://api.openf1.org/v1/sessions?year=${session.year}&session_name=${URLEncoder.encode(sessionName, StandardCharsets.UTF_8.name())}"
+        val sessionRows = JSONArray(fetchText(sessionsUrl))
+        val expectedMeeting = normaliseMeetingName(meeting.name)
+        val match = buildList {
+            for (i in 0 until sessionRows.length()) {
+                val row = sessionRows.optJSONObject(i) ?: continue
+                val apiMeeting = row.optString("meeting_name", "")
+                val apiSession = row.optString("session_name", "")
+                val apiMeetingNormalised = normaliseMeetingName(apiMeeting)
+                if (apiMeetingNormalised.isBlank() ||
+                    !(apiMeetingNormalised == expectedMeeting ||
+                        apiMeetingNormalised.contains(expectedMeeting) ||
+                        expectedMeeting.contains(apiMeetingNormalised)) ||
+                    !apiSession.equals(sessionName, ignoreCase = true)
+                ) continue
+                val key = row.optInt("session_key", -1)
+                if (key > 0) add(OpenF1SessionMatch(key, apiMeeting, apiSession))
+            }
+        }.firstOrNull() ?: return emptyList()
+
+        val eventsUrl = "https://api.openf1.org/v1/race_control?session_key=${match.sessionKey}"
+        val rows = JSONArray(fetchText(eventsUrl))
+        return buildList {
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val date = row.text("date")?.let(::parseInstant) ?: continue
+                val flag = row.text("flag").orEmpty().uppercase()
+                val scope = row.text("scope").orEmpty().uppercase()
+                if (flag.isBlank() || scope !in setOf("TRACK", "SECTOR", "DRIVER")) continue
+                val driver = row.optInt("driver_number", -1).takeIf { it > 0 }
+                val sector = row.optInt("sector", -1).takeIf { it in 1..3 }
+                add(
+                    RaceControlEvent(
+                        date = date,
+                        flag = flag,
+                        scope = scope,
+                        sector = sector,
+                        driverNumber = driver,
+                        category = row.text("category").orEmpty(),
+                        message = row.text("message").orEmpty()
+                    )
+                )
+            }
+        }.sortedBy { it.date }
+    }
+
+    private fun normaliseMeetingName(value: String): String =
+        value.lowercase().replace(Regex("[^a-z0-9]"), "")
 
     suspend fun getCircuitInfo(url: String?): CircuitInfo? = withContext(Dispatchers.IO) {
         if (url.isNullOrBlank()) return@withContext null
