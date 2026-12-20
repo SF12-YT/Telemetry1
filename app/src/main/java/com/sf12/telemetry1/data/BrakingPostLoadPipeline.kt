@@ -138,7 +138,7 @@ class BrakingPostLoadPipelineV398(
             lapTelemetryDigest = telemetryDigestV398(rawSnapshot),
             calibrationId = calibration.calibrationId,
             calibrationProvenanceDigest = calibration.provenanceDigest,
-            estimatorVersion = "\$ESTIMATOR_VERSION_V398-gap-\${maxGapSeconds.toBits()}"
+            estimatorVersion = ESTIMATOR_VERSION_V398 + "-gap-" + maxGapSeconds.toBits().toString()
         )
         lapCache[key]?.let {
             return it.copy(samples = it.samples.toList(), segments = it.segments.toList())
