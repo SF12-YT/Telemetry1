@@ -85,6 +85,30 @@ class BrakingPostLoadPipelineV398Test {
     }
 
     @Test
+    fun changedLapTelemetryDigestInvalidatesDerivedCache() {
+        val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
+        val scope = CalibrationScopeKeyV398("4", "session", "SESSION_ALL", "coast")
+        val brakeCalibration = BrakeCalibration.fallback()
+        val calibration = CachedCalibrationEntryV398(
+            calibrationId = scope.deterministicId(),
+            coastInputsDigest = "coast",
+            provenanceDigest = calibrationProvenanceDigestV398(scope, brakeCalibration, emptySet()),
+            scope = scope,
+            calibration = brakeCalibration
+        )
+
+        val first = pipeline.estimateLap(
+            LapTelemetryInputV398("4", "session", "lap-3", points(180.0)), calibration
+        )
+        val changed = pipeline.estimateLap(
+            LapTelemetryInputV398("4", "session", "lap-3", points(175.0)), calibration
+        )
+
+        assertNotEquals(first.key.lapTelemetryDigest, changed.key.lapTelemetryDigest)
+        assertEquals(0 to 2, pipeline.cacheSizes())
+    }
+
+    @Test
     fun discontinuitiesSplitSegmentsAndPreserveEverySample() {
         val samples = listOf(
             point(0L, 180.0),
