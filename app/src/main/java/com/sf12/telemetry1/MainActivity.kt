@@ -5,7 +5,8 @@ import android.graphics.Paint as NativePaint
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.offset
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
@@ -234,14 +235,17 @@ private fun Telemetry1App() {
         }
     }
 
-    LaunchedEffect(autoplayNextLap, selectedSession?.key, selectedDriver?.number, selectedLap?.number) {
-        prefetchedLapNumber = -1
-        prefetchedTelemetry = emptyList()
-        if (!autoplayNextLap) return@LaunchedEffect
+    LaunchedEffect(autoplayNextLap, selectedSession?.key, selectedDriver?.number, selectedLap?.number, prefetchedLapNumber) {
+        if (!autoplayNextLap) {
+            prefetchedLapNumber = -1
+            prefetchedTelemetry = emptyList()
+            return@LaunchedEffect
+        }
         val session = selectedSession ?: return@LaunchedEffect
         val driver = selectedDriver ?: return@LaunchedEffect
         val currentLap = selectedLap ?: return@LaunchedEffect
         val nextLap = laps.firstOrNull { it.number > currentLap.number } ?: return@LaunchedEffect
+        if (prefetchedLapNumber == nextLap.number && prefetchedTelemetry.isNotEmpty()) return@LaunchedEffect
         try {
             val prepared = repository.getTelemetry(session.key, driver.number, nextLap)
             if (selectedLap?.number == currentLap.number && autoplayNextLap) {
@@ -309,8 +313,6 @@ private fun Telemetry1App() {
                     isPlaying = false
                     selectedLap = nextLap
                     telemetry = prefetchedTelemetry
-                    prefetchedTelemetry = emptyList()
-                    prefetchedLapNumber = -1
                 } else {
                     isPlaying = false
                     playbackPosition = offsets.lastIndex.toFloat()
@@ -328,7 +330,12 @@ private fun Telemetry1App() {
         loading = true
         loadingLabel = "Loading lap telemetry…"
         error = null
-        telemetry = if (prefetchedLapNumber == lap.number) prefetchedTelemetry else emptyList()
+        val readyTelemetry = if (prefetchedLapNumber == lap.number) prefetchedTelemetry else emptyList()
+        telemetry = readyTelemetry
+        if (readyTelemetry.isNotEmpty()) {
+            prefetchedTelemetry = emptyList()
+            prefetchedLapNumber = -1
+        }
         try {
             if (telemetry.isEmpty()) telemetry = repository.getTelemetry(session.key, driver.number, lap)
             if (telemetry.isEmpty()) {
