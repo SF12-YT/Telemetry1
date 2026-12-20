@@ -182,7 +182,6 @@ class BlacktopRepository {
             val base = interpolateAt(points, date) ?: return@mapNotNull null
             base.copy(
                 date = date,
-                brake = sample.value > 0.0,
                 brakeValue = sample.value
             )
         }.distinctBy { it.date.toEpochMilli() }.sortedBy { it.date }
