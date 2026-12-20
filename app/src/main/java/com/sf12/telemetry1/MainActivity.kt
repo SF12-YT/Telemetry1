@@ -1491,16 +1491,8 @@ private fun BottomTelemetryDock(
     val residualDeceleration = if (fraction < 0.5f) a.residualDecelerationG ?: 0.0 else b.residualDecelerationG ?: 0.0
     val brakingUtilisation = if (fraction < 0.5f) a.brakingUtilisationPct ?: 0.0 else b.brakingUtilisationPct ?: 0.0
     val hasBrakeEstimate = a.residualDecelerationG != null || b.residualDecelerationG != null
-    val brake = if (fraction < 0.5f) {
-        a.brakeValue ?: if (a.brake) 1.0 else 0.0
-    } else {
-        b.brakeValue ?: if (b.brake) 1.0 else 0.0
-    }
-    val brakeValues = points.map { it.brakeValue ?: if (it.brake) 1.0 else 0.0 }
-    val brakeIsBinary = brakeValues.all { it == 0.0 || it == 1.0 }
-    val maximumBrake = brakeValues.maxOrNull() ?: 1.0
-    val brakeScale = maximumBrake.takeIf { it > 0.0 } ?: 1.0
-    val brakeFraction = (brake / brakeScale).toFloat().coerceIn(0f, 1f)
+    val brakeUtilisationAvailable = a.brakingUtilisationPct != null || b.brakingUtilisationPct != null
+    val brakeUtilisationFraction = (brakingUtilisation / 100.0).toFloat().coerceIn(0f, 1f)
     val drs = if (fraction < 0.5f) a.drs else b.drs
     val drsActive = drs in listOf(10, 12, 14)
     val sectorValues = listOf(lap?.sector1, lap?.sector2, lap?.sector3)
@@ -1576,18 +1568,14 @@ private fun BottomTelemetryDock(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("BRAKE", color = Color(0xFFFF5961), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
                         Text(
-                            if (brakeIsBinary) {
-                                if (brake > 0.0) "ON" else "OFF"
-                            } else {
-                                String.format(Locale.US, "%.1f", brake)
-                            },
+                            if (brakeUtilisationAvailable) String.format(Locale.US, "%.0f%%", brakingUtilisation) else "—",
                             color = Color(0xFFFF5961),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Box(modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)).background(PanelRaised)) {
-                        Box(modifier = Modifier.fillMaxWidth(brakeFraction).height(5.dp).background(Color(0xFFFF454D)))
+                        Box(modifier = Modifier.fillMaxWidth(if (brakeUtilisationAvailable) brakeUtilisationFraction else 0f).height(5.dp).background(Color(0xFFFF454D)))
                     }
                 }
                 if (hasBrakeEstimate) {
