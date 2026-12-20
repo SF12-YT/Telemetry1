@@ -35,6 +35,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -65,6 +66,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.sf12.telemetry1.data.BlacktopKeyStore
+import com.sf12.telemetry1.data.BlacktopRepository
 import com.sf12.telemetry1.data.F1Driver
 import com.sf12.telemetry1.R
 import com.sf12.telemetry1.data.GridDriverTelemetry
@@ -125,7 +130,7 @@ private enum class TelemetryMetric(
 ) {
     SPEED("Speed", "km/h", Color(0xFF55A7FF)),
     THROTTLE("Throttle", "%", Color(0xFF42C98F)),
-    BRAKE("Brake", "state", Color(0xFFFF4D55)),
+    BRAKE("Brake", "raw", Color(0xFFFF4D55)),
     RPM("RPM", "rpm", Color(0xFFB58BFF))
 }
 
@@ -160,7 +165,15 @@ private fun tCamDotColor(value: String): Color {
 
 @Composable
 private fun Telemetry1App() {
+    val context = LocalContext.current
     val repository = remember { TelemetryRepository() }
+    val blacktopRepository = remember { BlacktopRepository() }
+    val blacktopKeyStore = remember { BlacktopKeyStore(context.applicationContext) }
+    var blacktopKeyInput by remember { mutableStateOf("") }
+    var blacktopKeyConfigured by remember { mutableStateOf(blacktopKeyStore.hasKey()) }
+    var blacktopKeyRevision by remember { mutableIntStateOf(0) }
+    var blacktopBrakeSource by remember { mutableStateOf("TracingInsights archive") }
+    var blacktopBrakeDetail by remember { mutableStateOf<String?>(null) }
     var selectedYear by remember { mutableIntStateOf(2025) }
 
     var meetings by remember { mutableStateOf(emptyList<Meeting>()) }
@@ -465,7 +478,7 @@ private fun Telemetry1App() {
         }
     }
 
-    LaunchedEffect(selectedSession?.key, selectedDriver?.number, selectedLap?.number) {
+    LaunchedEffect(selectedSession?.key, selectedDriver?.number, selectedLap?.number, blacktopKeyRevision) {
         val session = selectedSession ?: return@LaunchedEffect
         val driver = selectedDriver ?: return@LaunchedEffect
         val lap = selectedLap ?: return@LaunchedEffect
@@ -485,6 +498,35 @@ private fun Telemetry1App() {
             if (telemetry.isEmpty()) telemetry = repository.getTelemetry(session.key, driver.number, lap)
             if (telemetry.isEmpty()) {
                 error = "No car telemetry samples were returned for this lap."
+                blacktopBrakeSource = "Unavailable"
+                blacktopBrakeDetail = null
+            } else {
+                val apiKey = blacktopKeyStore.load()
+                if (apiKey.isNullOrBlank()) {
+                    blacktopBrakeSource = "TracingInsights archive"
+                    blacktopBrakeDetail = null
+                    telemetry = telemetry.map { it.copy(brakeValue = null) }
+                } else {
+                    try {
+                        val brakeSamples = blacktopRepository.getBrakeSamples(
+                            apiKey = apiKey,
+                            year = session.year,
+                            meetingName = selectedMeeting?.name ?: "",
+                            sessionName = session.name,
+                            driverCode = driver.acronym,
+                            lapNumber = lap.number
+                        )
+                        telemetry = withContext(Dispatchers.Default) {
+                            blacktopRepository.overlayBrakeSamples(telemetry, lap, brakeSamples)
+                        }
+                        blacktopBrakeSource = "Blacktop sample-by-sample"
+                        blacktopBrakeDetail = null
+                    } catch (blacktopException: Exception) {
+                        blacktopBrakeSource = "TracingInsights fallback"
+                        blacktopBrakeDetail = blacktopException.message ?: "Blacktop brake data could not be loaded."
+                        telemetry = telemetry.map { it.copy(brakeValue = null) }
+                    }
+                }
             }
         } catch (exception: Exception) {
             error = exception.message ?: "Could not load lap telemetry."
@@ -645,6 +687,19 @@ private fun Telemetry1App() {
                     color = TextMuted,
                     fontSize = 11.sp
                 )
+                Text(
+                    "BRAKE SOURCE  ·  $blacktopBrakeSource",
+                    color = if (blacktopBrakeSource.startsWith("Blacktop")) Color(0xFFFF777D) else TextMuted,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (blacktopBrakeDetail != null) {
+                    Text(
+                        blacktopBrakeDetail.orEmpty(),
+                        color = TextMuted,
+                        fontSize = 9.sp
+                    )
+                }
             }
         }
         if (telemetry.isNotEmpty() && selectedLap != null) {
@@ -687,6 +742,72 @@ private fun Telemetry1App() {
                 item { ChoiceField("Session", selectedSession?.name ?: "Select session", sessions, { it.name }) { selectedSession = it } }
                 item { ChoiceField("Driver", selectedDriver?.let { "${it.acronym} · ${it.teamName}" } ?: "Select driver", drivers, { "${it.acronym} · ${it.teamName}" }) { selectedDriver = it; drawerOpen = false } }
                 item { ChoiceField("Lap", selectedLap?.let { formatLap(it) } ?: "Select lap", laps, { formatLap(it) }) { selectedLap = it; drawerOpen = false } }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Text(
+                            "BLACKTOP BRAKE DATA",
+                            color = RacingRed,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.1.sp
+                        )
+                        OutlinedTextField(
+                            value = blacktopKeyInput,
+                            onValueChange = { blacktopKeyInput = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Blacktop API key", fontSize = 11.sp) },
+                            placeholder = { Text(if (blacktopKeyConfigured) "Saved · enter to replace" else "Paste API key", fontSize = 11.sp) },
+                            visualTransformation = PasswordVisualTransformation()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    try {
+                                        blacktopKeyStore.save(blacktopKeyInput)
+                                        blacktopKeyInput = ""
+                                        blacktopKeyConfigured = true
+                                        blacktopKeyRevision++
+                                        blacktopBrakeDetail = null
+                                    } catch (exception: Exception) {
+                                        blacktopBrakeDetail = exception.message ?: "Could not save the key."
+                                    }
+                                },
+                                enabled = blacktopKeyInput.isNotBlank(),
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(9.dp)
+                            ) {
+                                Text("SAVE KEY", fontSize = 10.sp)
+                            }
+                            if (blacktopKeyConfigured) {
+                                OutlinedButton(
+                                    onClick = {
+                                        blacktopKeyStore.remove()
+                                        blacktopKeyInput = ""
+                                        blacktopKeyConfigured = false
+                                        blacktopKeyRevision++
+                                        telemetry = telemetry.map { it.copy(brakeValue = null) }
+                                        blacktopBrakeSource = "TracingInsights archive"
+                                        blacktopBrakeDetail = null
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(9.dp)
+                                ) {
+                                    Text("REMOVE", fontSize = 10.sp)
+                                }
+                            }
+                        }
+                        Text(
+                            if (blacktopKeyConfigured) {
+                                "Key saved encrypted on this device. Blacktop is used only for the brake channel."
+                            } else {
+                                "Add your key to overlay Blacktop's sample-by-sample brake channel. Other telemetry stays on TracingInsights."
+                            },
+                            color = TextMuted,
+                            fontSize = 9.sp
+                        )
+                    }
+                }
             }
         }
         }
@@ -912,15 +1033,17 @@ private fun MetricChart(
                 when (metric) {
                     TelemetryMetric.SPEED -> point.speed
                     TelemetryMetric.THROTTLE -> point.throttle
-                    TelemetryMetric.BRAKE -> if (point.brake) 1.0 else 0.0
+                    TelemetryMetric.BRAKE -> point.brakeValue ?: if (point.brake) 1.0 else 0.0
                     TelemetryMetric.RPM -> point.rpm.toDouble()
                 }
             }
+            val brakeMaximum = values.maxOrNull() ?: 1.0
+            val chartMaximum = if (brakeMaximum <= 1.0) 1.0 else if (brakeMaximum <= 100.0) 100.0 else brakeMaximum
             MetricSeries(
                 metric,
                 values,
                 if (metric == TelemetryMetric.BRAKE) 0.0 else values.minOrNull() ?: 0.0,
-                if (metric == TelemetryMetric.BRAKE) 1.0 else values.maxOrNull() ?: 1.0
+                if (metric == TelemetryMetric.BRAKE) chartMaximum else values.maxOrNull() ?: 1.0
             )
         }
     }
@@ -984,8 +1107,17 @@ private fun MetricChart(
                     strokeWidth = 1.dp.toPx()
                 )
             }
+            val brakeValues = points.map { it.brakeValue ?: if (it.brake) 1.0 else 0.0 }
+            val binaryBrake = brakeValues.all { it == 0.0 || it == 1.0 }
             Text(
-                "Brake is a binary ON/OFF signal in the source data; it is not pedal-pressure percentage.",
+                when {
+                    points.any { it.brakeValue != null } && binaryBrake ->
+                        "Blacktop brake channel · raw 0/1 application values."
+                    points.any { it.brakeValue != null } ->
+                        "Blacktop brake channel · raw numeric values retained on the provider's scale."
+                    else ->
+                        "TracingInsights brake channel · binary application state; no pressure percentage is inferred."
+                },
                 color = TextMuted,
                 fontSize = 9.sp
             )
@@ -1265,7 +1397,16 @@ private fun BottomTelemetryDock(
     val throttle = a.throttle + (b.throttle - a.throttle) * fraction
     val rpm = (a.rpm + (b.rpm - a.rpm) * fraction).roundToInt()
     val gear = if (fraction < 0.5f) a.gear else b.gear
-    val brake = if (fraction < 0.5f) a.brake else b.brake
+    val brake = if (fraction < 0.5f) {
+        a.brakeValue ?: if (a.brake) 1.0 else 0.0
+    } else {
+        b.brakeValue ?: if (b.brake) 1.0 else 0.0
+    }
+    val brakeValues = points.map { it.brakeValue ?: if (it.brake) 1.0 else 0.0 }
+    val brakeIsBinary = brakeValues.all { it == 0.0 || it == 1.0 }
+    val maximumBrake = brakeValues.maxOrNull() ?: 1.0
+    val brakeScale = if (maximumBrake <= 1.0) 1.0 else if (maximumBrake <= 100.0) 100.0 else maximumBrake
+    val brakeFraction = (brake / brakeScale).toFloat().coerceIn(0f, 1f)
     val drs = if (fraction < 0.5f) a.drs else b.drs
     val drsActive = drs in listOf(10, 12, 14)
     val sectorValues = listOf(lap?.sector1, lap?.sector2, lap?.sector3)
@@ -1340,10 +1481,19 @@ private fun BottomTelemetryDock(
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("BRAKE", color = Color(0xFFFF5961), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                        Text(if (brake) "ON" else "OFF", color = Color(0xFFFF5961), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (brakeIsBinary) {
+                                if (brake > 0.0) "ON" else "OFF"
+                            } else {
+                                String.format(Locale.US, "%.1f", brake)
+                            },
+                            color = Color(0xFFFF5961),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     Box(modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)).background(PanelRaised)) {
-                        Box(modifier = Modifier.fillMaxWidth(if (brake) 1f else 0f).height(5.dp).background(Color(0xFFFF454D)))
+                        Box(modifier = Modifier.fillMaxWidth(brakeFraction).height(5.dp).background(Color(0xFFFF454D)))
                     }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1421,7 +1571,11 @@ private fun formatMetric(value: Double, metric: TelemetryMetric): String {
     return when (metric) {
         TelemetryMetric.SPEED -> "${value.roundToInt()} ${metric.unit}"
         TelemetryMetric.THROTTLE -> "${value.roundToInt()}${metric.unit}"
-        TelemetryMetric.BRAKE -> if (value >= 0.5) "ON" else "OFF"
+        TelemetryMetric.BRAKE -> if (value == 0.0 || value == 1.0) {
+            if (value > 0.0) "ON" else "OFF"
+        } else {
+            String.format(Locale.US, "%.1f", value)
+        }
         TelemetryMetric.RPM -> "${compactNumber(value.roundToInt())} ${metric.unit}"
     }
 }
