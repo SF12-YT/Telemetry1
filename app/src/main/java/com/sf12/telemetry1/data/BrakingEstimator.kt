@@ -173,13 +173,20 @@ class Telemetry1BrakingEstimator(
         }
         val drsFeature = if (isDrsOpen(point.drs)) 1.0 else 0.0
 
-        return (
-            calibration.c0 +
-                calibration.c2 * speedMs * speedMs +
-                calibration.rpmCoefficientG * rpmFeature +
-                calibration.gearCoefficientG * gearFeature +
-                calibration.drsCoefficientG * drsFeature
-            ).coerceIn(0.0, 2.5)
+        // Aero/rolling drag remains at every throttle position. The RPM/gear
+        // component represents lift-off drivetrain drag, so taper it away as
+        // the driver reapplies throttle rather than subtracting full engine
+        // braking during powered acceleration.
+        val liftOffFraction = (1.0 - point.throttle.coerceIn(0.0, 100.0) / 100.0)
+        val aeroAndRolling = calibration.c0 +
+            calibration.c2 * speedMs * speedMs +
+            calibration.drsCoefficientG * drsFeature
+        val drivetrain = (
+            calibration.rpmCoefficientG * rpmFeature +
+                calibration.gearCoefficientG * gearFeature
+            ) * liftOffFraction
+
+        return (aeroAndRolling + drivetrain).coerceIn(0.0, 2.5)
     }
 
     /**
@@ -279,19 +286,27 @@ class Telemetry1BrakingEstimator(
         index: Int,
         calibrated: Boolean
     ): Double {
-        var score = 0.0
-        if (dynamics.archiveLongitudinalG[index].isFinite()) score += 20.0
-        if (dynamics.speedDecelerationG[index].isFinite()) score += 15.0
-        if (point.rpm > 1_000) score += 10.0
-        if (point.gear in 1..8) score += 10.0
-        if (point.throttle.isFinite()) score += 10.0
-        if (point.accelerationY?.isFinite() == true) score += 10.0
-        if (calibrated) score += 15.0
-        if (point.brake) score += 5.0
-        if (point.drs >= 0) score += 5.0
-
+        val archiveAccelerationAvailable = dynamics.archiveLongitudinalG[index].isFinite()
+        val speedDerivativeAvailable = dynamics.speedDecelerationG[index].isFinite()
         val agreement = dynamics.confidenceAgreement[index]
-        return (score * (0.70 + 0.30 * agreement)).coerceIn(0.0, 100.0)
+        var score = 0.0
+
+        // Most of the score comes from usable longitudinal dynamics and the
+        // agreement between the archive-smoothed signal and local speed slope.
+        if (archiveAccelerationAvailable && speedDerivativeAvailable) {
+            score += 35.0 * agreement
+        } else if (archiveAccelerationAvailable || speedDerivativeAvailable) {
+            score += 20.0
+        }
+        if (point.rpm > 1_000) score += 8.0
+        if (point.gear in 1..8) score += 8.0
+        if (point.throttle.isFinite()) score += 8.0
+        if (point.accelerationY?.isFinite() == true) score += 12.0
+        if (calibrated) score += 20.0
+        if (point.brake) score += 5.0
+        if (point.drs >= 0) score += 4.0
+
+        return score.coerceIn(0.0, 100.0)
     }
 
     private fun hasStableGear(points: List<TelemetryPoint>, index: Int): Boolean {
