@@ -93,7 +93,7 @@ data class TelemetryPoint(
     val brakingUtilisationPct: Double? = null,
     // Telemetry/model quality score, not a probability that the hydraulic pedal is pressed.
     val brakingConfidencePct: Double? = null,
-    // Approximate one-sigma uncertainty of estimated non-aero braking contribution, in G.
+    // One-sigma speed-derived acceleration uncertainty in G; excludes coast-model and MGU-K uncertainty.
     val brakingContributionUncertaintyG: Double? = null
 )
 
