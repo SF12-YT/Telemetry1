@@ -29,19 +29,15 @@ data class BrakeCalibration(
 }
 
 /**
- * Multi-signal reconstruction of non-braking deceleration and braking utilisation.
+ * Multi-signal reconstruction of non-aero deceleration and braking utilisation.
  *
- * TracingInsights acc_x is already a smoothed derivative of speed, not an
- * independent IMU measurement. It is blended with a fresh speed-derived slope
- * to reduce quantisation/noise sensitivity without pretending the two are
- * independent sensors. acc_y is derived from track curvature and is used to
- * account for combined lateral/longitudinal grip demand.
- *
- * The lift-off model is fitted from brake-off, near-zero-throttle samples and
- * uses speed, RPM, gear and DRS. Its residual can still contain MGU-K
- * harvesting, imperfect engine-braking modelling and hydraulic braking.
- * "Braking utilisation" is therefore an experimental proxy, not measured
- * pedal travel or hydraulic pressure.
+ * The legacy estimateLap/fitSessionCoastdown methods retain the archive acc_x
+ * blend for baseline comparisons. The V3.9.8 production path uses
+ * estimateLapRts/fitSessionCoastdownRts: a speed-only offline RTS smoother.
+ * Archive acc_x is not counted as an independent longitudinal observation.
+ * acc_y is contextual only and adjusts the estimated available longitudinal
+ * grip envelope. Braking utilisation remains a proxy, not measured pedal
+ * travel or hydraulic pressure.
  */
 class Telemetry1BrakingEstimator(
     private val quantile: Double = 0.15,
