@@ -125,7 +125,7 @@ private enum class TelemetryMetric(
 ) {
     SPEED("Speed", "km/h", Color(0xFF55A7FF)),
     THROTTLE("Throttle", "%", Color(0xFF42C98F)),
-    BRAKE("Brake", "%", Color(0xFFFF4D55)),
+    BRAKE("Brake", "state", Color(0xFFFF4D55)),
     RPM("RPM", "rpm", Color(0xFFB58BFF))
 }
 
@@ -912,11 +912,16 @@ private fun MetricChart(
                 when (metric) {
                     TelemetryMetric.SPEED -> point.speed
                     TelemetryMetric.THROTTLE -> point.throttle
-                    TelemetryMetric.BRAKE -> if (point.brake) 100.0 else 0.0
+                    TelemetryMetric.BRAKE -> if (point.brake) 1.0 else 0.0
                     TelemetryMetric.RPM -> point.rpm.toDouble()
                 }
             }
-            MetricSeries(metric, values, values.minOrNull() ?: 0.0, values.maxOrNull() ?: 1.0)
+            MetricSeries(
+                metric,
+                values,
+                if (metric == TelemetryMetric.BRAKE) 0.0 else values.minOrNull() ?: 0.0,
+                if (metric == TelemetryMetric.BRAKE) 1.0 else values.maxOrNull() ?: 1.0
+            )
         }
     }
 
@@ -980,7 +985,7 @@ private fun MetricChart(
                 )
             }
             Text(
-                "Each channel is scaled to its own range so the shapes remain comparable.",
+                "Brake is a binary ON/OFF signal in the source data; it is not pedal-pressure percentage.",
                 color = TextMuted,
                 fontSize = 9.sp
             )
@@ -1335,7 +1340,7 @@ private fun BottomTelemetryDock(
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("BRAKE", color = Color(0xFFFF5961), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("${if (brake) 100 else 0}%", color = Color(0xFFFF5961), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        Text(if (brake) "ON" else "OFF", color = Color(0xFFFF5961), fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     }
                     Box(modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)).background(PanelRaised)) {
                         Box(modifier = Modifier.fillMaxWidth(if (brake) 1f else 0f).height(5.dp).background(Color(0xFFFF454D)))
@@ -1416,7 +1421,7 @@ private fun formatMetric(value: Double, metric: TelemetryMetric): String {
     return when (metric) {
         TelemetryMetric.SPEED -> "${value.roundToInt()} ${metric.unit}"
         TelemetryMetric.THROTTLE -> "${value.roundToInt()}${metric.unit}"
-        TelemetryMetric.BRAKE -> "${value.roundToInt()}${metric.unit}"
+        TelemetryMetric.BRAKE -> if (value >= 0.5) "ON" else "OFF"
         TelemetryMetric.RPM -> "${compactNumber(value.roundToInt())} ${metric.unit}"
     }
 }
