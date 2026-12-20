@@ -131,6 +131,10 @@ class BrakingPostLoadPipelineV398(
         require(calibration.calibrationId.isNotBlank())
         require(calibration.provenanceDigest.isNotBlank())
         require(calibration.calibrationId == calibration.scope.deterministicId())
+        require(calibration.coastInputsDigest == calibration.scope.coastInputsDigest)
+        require(calibration.scope.driverId.isNotBlank() && calibration.scope.sessionId.isNotBlank())
+        require(calibration.scope.stintId.isNotBlank())
+        require(calibration.auditedSampleIndices.all { it >= 0 })
         require(
             calibration.provenanceDigest == calibrationProvenanceDigestV398(
                 calibration.scope, calibration.calibration, calibration.auditedSampleIndices
@@ -241,7 +245,6 @@ internal fun telemetryDigestV398(samples: List<TelemetryPoint>): String {
         updateDoubleV398(md, point.throttle)
         updateIntV398(md, if (point.brake) 1 else 0)
         updateIntV398(md, point.drs)
-        updateNullableDoubleV398(md, point.accelerationX)
         updateNullableDoubleV398(md, point.accelerationY)
     }
     return md.digest().toHexV398()
@@ -307,7 +310,7 @@ private fun updateDoubleV398(md: MessageDigest, value: Double) {
 
 private fun ByteArray.toHexV398(): String = joinToString("") { "%02x".format(it) }
 
-private const val CALIBRATOR_VERSION_V398 = "v3.9.8-cal"
+private const val CALIBRATOR_VERSION_V398 = "v3.9.8-rts-cal"
 private const val ESTIMATOR_VERSION_V398 = "v3.9.8-rts-postload"
 private const val CALIBRATION_PROVENANCE_SCHEMA_V1 = "telemetry1-calibration-provenance-v1"
-private const val TELEMETRY_DIGEST_SCHEMA_V1 = "telemetry1-telemetry-digest-v1"
+private const val TELEMETRY_DIGEST_SCHEMA_V1 = "telemetry1-telemetry-digest-v2-speed-only-rts"
