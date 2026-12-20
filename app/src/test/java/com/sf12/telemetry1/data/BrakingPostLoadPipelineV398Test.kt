@@ -9,7 +9,7 @@ import java.time.Instant
 
 class BrakingPostLoadPipelineV398Test {
     @Test
-    fun provenanceFramesPreventDelimiterCollisions() {
+    fun provenanceFramesPreventDelimiterCollisions() = runBlocking {
         val calibration = BrakeCalibration.fallback()
         val first = CalibrationScopeKeyV398("driver|x", "session", "stint", "digest")
         val second = CalibrationScopeKeyV398("driver", "x|session", "stint", "digest")
@@ -22,7 +22,7 @@ class BrakingPostLoadPipelineV398Test {
     }
 
     @Test
-    fun structuredCalibrationScopeCacheDoesNotCollideOnDelimiterIds() {
+    fun structuredCalibrationScopeCacheDoesNotCollideOnDelimiterIds() = runBlocking {
         val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
         val coast = listOf(points(180.0))
         val firstScope = CalibrationScopeKeyV398("driver|x", "session", "stint", "")
@@ -36,7 +36,7 @@ class BrakingPostLoadPipelineV398Test {
     }
 
     @Test
-    fun calibrationCacheHitsForSameInputsAndInvalidatesWhenInputsChange() {
+    fun calibrationCacheHitsForSameInputsAndInvalidatesWhenInputsChange() = runBlocking {
         val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
         val scope = CalibrationScopeKeyV398("4", "session-1", "SESSION_ALL", "")
         var calculations = 0
@@ -60,7 +60,7 @@ class BrakingPostLoadPipelineV398Test {
     }
 
     @Test
-    fun lapCacheKeySeparatesCalibrationProvenance() {
+    fun lapCacheKeySeparatesCalibrationProvenance() = runBlocking {
         val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
         val samples = points(180.0)
         val calibration = BrakeCalibration.fallback()
@@ -86,7 +86,7 @@ class BrakingPostLoadPipelineV398Test {
     }
 
     @Test
-    fun changedLapTelemetryDigestInvalidatesDerivedCache() {
+    fun changedLapTelemetryDigestInvalidatesDerivedCache() = runBlocking {
         val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
         val scope = CalibrationScopeKeyV398("4", "session", "SESSION_ALL", "coast")
         val brakeCalibration = BrakeCalibration.fallback()
@@ -110,7 +110,7 @@ class BrakingPostLoadPipelineV398Test {
     }
 
     @Test
-    fun discontinuitiesSplitSegmentsAndPreserveEverySample() {
+    fun discontinuitiesSplitSegmentsAndPreserveEverySample() = runBlocking {
         val samples = listOf(
             point(0L, 180.0),
             point(270L, 178.0),
@@ -124,7 +124,7 @@ class BrakingPostLoadPipelineV398Test {
     }
 
     @Test
-    fun cachedLapOutputIsReturnedOnRepeatedRequest() {
+    fun cachedLapOutputIsReturnedOnRepeatedRequest() = runBlocking {
         val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
         val scope = CalibrationScopeKeyV398("4", "session", "SESSION_ALL", "coast-digest")
         val brakeCalibration = BrakeCalibration.fallback()
