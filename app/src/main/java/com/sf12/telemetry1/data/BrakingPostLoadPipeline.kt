@@ -77,7 +77,7 @@ class BrakingPostLoadPipelineV398(
     private val maxLapEntries: Int = 160
 ) {
     init {
-        require(maxGapSeconds > 0.0 && maxGapSeconds.isFinite())
+        require(maxGapSeconds > 0.0 && maxGapSeconds <= 2.0 && maxGapSeconds.isFinite())
         require(maxCalibrationEntries > 0)
         require(maxLapEntries > 0)
     }
@@ -310,7 +310,7 @@ private fun updateDoubleV398(md: MessageDigest, value: Double) {
 
 private fun ByteArray.toHexV398(): String = joinToString("") { "%02x".format(it) }
 
-private const val CALIBRATOR_VERSION_V398 = "v3.9.8-rts-cal"
+private const val CALIBRATOR_VERSION_V398 = "v3.9.8-rts-cal-drs-aero-v2"
 private const val ESTIMATOR_VERSION_V398 = "v3.9.8-rts-postload"
 private const val CALIBRATION_PROVENANCE_SCHEMA_V1 = "telemetry1-calibration-provenance-v1"
 private const val TELEMETRY_DIGEST_SCHEMA_V1 = "telemetry1-telemetry-digest-v2-speed-only-rts"
