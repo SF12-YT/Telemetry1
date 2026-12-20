@@ -1,0 +1,301 @@
+package com.sf12.telemetry1.data
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.LinkedHashMap
+
+data class CalibrationScopeKeyV398(
+    val driverId: String,
+    val sessionId: String,
+    val stintId: String,
+    val coastInputsDigest: String,
+    val calibratorVersion: String = CALIBRATOR_VERSION_V398,
+    val conditionTag: String? = null
+) {
+    fun deterministicId(): String =
+        "\$calibratorVersion|\$driverId|\$sessionId|\$stintId|\${conditionTag ?: "ALL"}|\$coastInputsDigest"
+}
+
+data class LapTelemetryInputV398(
+    val driverId: String,
+    val sessionId: String,
+    val lapId: String,
+    val samples: List<TelemetryPoint>
+)
+
+data class LapEstimateCacheKeyV398(
+    val driverId: String,
+    val lapId: String,
+    val lapTelemetryDigest: String,
+    val calibrationId: String,
+    val calibrationProvenanceDigest: String,
+    val estimatorVersion: String = ESTIMATOR_VERSION_V398
+)
+
+data class CachedCalibrationEntryV398(
+    val calibrationId: String,
+    val coastInputsDigest: String,
+    val provenanceDigest: String,
+    val calibration: BrakeCalibration,
+    val auditedSampleIndices: Set<Int> = emptySet()
+)
+
+enum class SegmentStatusV398 { SUCCESS, NUMERICAL_FAILURE }
+
+data class RtsSegmentMetaV398(
+    val sourceStartIndex: Int,
+    val sourceEndExclusive: Int,
+    val status: SegmentStatusV398,
+    val warning: String? = null
+)
+
+data class CachedLapBrakingEntryV398(
+    val key: LapEstimateCacheKeyV398,
+    val samples: List<TelemetryPoint>,
+    val segments: List<RtsSegmentMetaV398>
+)
+
+class BrakingNumericalExceptionV398(message: String, cause: Throwable? = null) :
+    RuntimeException(message, cause)
+
+/**
+ * Post-load cache adapter for the existing production estimator.
+ * Raw telemetry remains immutable. Calibration is resolved before lap-cache
+ * lookup and its provenance digest is included in the lap key.
+ *
+ * The current estimator is not an RTS smoother. This pipeline isolates
+ * contiguous segments and caches its deterministic output; replacing the
+ * estimator with RTS remains a separate, explicitly uncompleted step.
+ */
+class BrakingPostLoadPipelineV398(
+    private val estimator: Telemetry1BrakingEstimator,
+    private val maxGapSeconds: Double = 2.0,
+    private val maxCalibrationEntries: Int = 32,
+    private val maxLapEntries: Int = 160
+) {
+    init {
+        require(maxGapSeconds > 0.0 && maxGapSeconds.isFinite())
+        require(maxCalibrationEntries > 0)
+        require(maxLapEntries > 0)
+    }
+
+    private data class CalibrationCacheKey(val scopeId: String, val coastInputsDigest: String)
+
+    private val calibrationCache = object : LinkedHashMap<CalibrationCacheKey, CachedCalibrationEntryV398>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CalibrationCacheKey, CachedCalibrationEntryV398>?): Boolean =
+            size > maxCalibrationEntries
+    }
+
+    private val lapCache = object : LinkedHashMap<LapEstimateCacheKeyV398, CachedLapBrakingEntryV398>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LapEstimateCacheKeyV398, CachedLapBrakingEntryV398>?): Boolean =
+            size > maxLapEntries
+    }
+
+    @Synchronized
+    fun resolveCalibration(
+        scope: CalibrationScopeKeyV398,
+        coastInputs: List<List<TelemetryPoint>>,
+        calibrate: () -> BrakeCalibration
+    ): CachedCalibrationEntryV398 {
+        val digest = telemetryDigestV398(coastInputs.flatten())
+        val resolvedScope = scope.copy(coastInputsDigest = digest)
+        val cacheKey = CalibrationCacheKey(resolvedScope.deterministicId(), digest)
+        calibrationCache[cacheKey]?.let {
+            return it.copy(auditedSampleIndices = it.auditedSampleIndices.toSet())
+        }
+
+        val calibration = calibrate()
+        validateCalibration(calibration)
+        val provenance = calibrationProvenanceDigestV398(resolvedScope, calibration, emptySet())
+        val entry = CachedCalibrationEntryV398(
+            calibrationId = resolvedScope.deterministicId(),
+            coastInputsDigest = digest,
+            provenanceDigest = provenance,
+            calibration = calibration.copy(),
+            auditedSampleIndices = emptySet()
+        )
+        calibrationCache[cacheKey] = entry
+        return entry.copy(auditedSampleIndices = entry.auditedSampleIndices.toSet())
+    }
+
+    @Synchronized
+    fun estimateLap(
+        input: LapTelemetryInputV398,
+        calibration: CachedCalibrationEntryV398
+    ): CachedLapBrakingEntryV398 {
+        require(input.driverId.isNotBlank() && input.sessionId.isNotBlank() && input.lapId.isNotBlank())
+        require(calibration.calibrationId.isNotBlank())
+        require(calibration.provenanceDigest.isNotBlank())
+
+        val rawSnapshot = input.samples.toList()
+        val key = LapEstimateCacheKeyV398(
+            driverId = input.driverId,
+            lapId = input.lapId,
+            lapTelemetryDigest = telemetryDigestV398(rawSnapshot),
+            calibrationId = calibration.calibrationId,
+            calibrationProvenanceDigest = calibration.provenanceDigest
+        )
+        lapCache[key]?.let {
+            return it.copy(samples = it.samples.toList(), segments = it.segments.toList())
+        }
+
+        val estimated = rawSnapshot.toMutableList()
+        val metadata = ArrayList<RtsSegmentMetaV398>()
+        for ((start, endExclusive) in splitOnDiscontinuitiesV398(rawSnapshot, maxGapSeconds)) {
+            val segment = rawSnapshot.subList(start, endExclusive)
+            try {
+                val result = estimator.estimateLap(segment, calibration.calibration)
+                if (result.size != segment.size || result.any { point ->
+                    listOfNotNull(
+                        point.residualDecelerationG,
+                        point.brakingUtilisationPct,
+                        point.brakingConfidencePct
+                    ).any { !it.isFinite() }
+                }) {
+                    throw BrakingNumericalExceptionV398("Estimator returned invalid segment output")
+                }
+                for (offset in result.indices) estimated[start + offset] = result[offset]
+                metadata += RtsSegmentMetaV398(start, endExclusive, SegmentStatusV398.SUCCESS)
+            } catch (failure: BrakingNumericalExceptionV398) {
+                // Programming and contract exceptions are deliberately not swallowed.
+                metadata += RtsSegmentMetaV398(
+                    start, endExclusive, SegmentStatusV398.NUMERICAL_FAILURE,
+                    failure.message ?: "Numerical estimation failure"
+                )
+            }
+        }
+
+        val entry = CachedLapBrakingEntryV398(key, estimated.toList(), metadata.toList())
+        lapCache[key] = entry
+        return entry.copy(samples = entry.samples.toList(), segments = entry.segments.toList())
+    }
+
+    @Synchronized
+    fun invalidateLapEstimatesForCalibration(calibrationId: String) {
+        val iterator = lapCache.keys.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().calibrationId == calibrationId) iterator.remove()
+        }
+    }
+
+    @Synchronized
+    fun clear() {
+        calibrationCache.clear()
+        lapCache.clear()
+    }
+
+    @Synchronized
+    fun cacheSizes(): Pair<Int, Int> = calibrationCache.size to lapCache.size
+
+    private fun validateCalibration(value: BrakeCalibration) {
+        require(value.c0.isFinite() && value.c2.isFinite())
+        require(value.rpmCoefficientG.isFinite() && value.gearCoefficientG.isFinite())
+        require(value.drsCoefficientG.isFinite())
+        require(value.coastSampleCount >= 0 && value.contributingLapCount >= 0)
+        require(value.contributingLapCount <= value.coastSampleCount || value.coastSampleCount == 0)
+    }
+}
+
+/** Returns start-inclusive/end-exclusive ranges and preserves every sample. */
+internal fun splitOnDiscontinuitiesV398(
+    samples: List<TelemetryPoint>,
+    maxGapSeconds: Double
+): List<Pair<Int, Int>> {
+    if (samples.isEmpty()) return emptyList()
+    require(maxGapSeconds > 0.0 && maxGapSeconds.isFinite())
+    val ranges = ArrayList<Pair<Int, Int>>()
+    var start = 0
+    for (index in 1 until samples.size) {
+        val dt = (samples[index].date.toEpochMilli() - samples[index - 1].date.toEpochMilli()) / 1_000.0
+        if (!dt.isFinite() || dt <= 0.0 || dt > maxGapSeconds) {
+            ranges += start to index
+            start = index
+        }
+    }
+    ranges += start to samples.size
+    return ranges
+}
+
+internal fun telemetryDigestV398(samples: List<TelemetryPoint>): String {
+    val md = MessageDigest.getInstance("SHA-256")
+    updateUtf8FrameV398(md, TELEMETRY_DIGEST_SCHEMA_V1)
+    updateIntV398(md, samples.size)
+    for (point in samples) {
+        updateLongV398(md, point.date.toEpochMilli())
+        updateDoubleV398(md, point.speed)
+        updateIntV398(md, point.rpm)
+        updateIntV398(md, point.gear)
+        updateDoubleV398(md, point.throttle)
+        updateIntV398(md, if (point.brake) 1 else 0)
+        updateIntV398(md, point.drs)
+        updateNullableDoubleV398(md, point.accelerationX)
+        updateNullableDoubleV398(md, point.accelerationY)
+    }
+    return md.digest().toHexV398()
+}
+
+internal fun calibrationProvenanceDigestV398(
+    key: CalibrationScopeKeyV398,
+    calibration: BrakeCalibration,
+    auditedSampleIndices: Set<Int>
+): String {
+    val md = MessageDigest.getInstance("SHA-256")
+    updateUtf8FrameV398(md, CALIBRATION_PROVENANCE_SCHEMA_V1)
+    // Frame each identity field independently; never hash deterministicId().
+    updateUtf8FrameV398(md, key.calibratorVersion)
+    updateUtf8FrameV398(md, key.driverId)
+    updateUtf8FrameV398(md, key.sessionId)
+    updateUtf8FrameV398(md, key.stintId)
+    updateNullableUtf8FrameV398(md, key.conditionTag)
+    updateUtf8FrameV398(md, key.coastInputsDigest)
+    updateDoubleV398(md, calibration.c0)
+    updateDoubleV398(md, calibration.c2)
+    updateDoubleV398(md, calibration.rpmCoefficientG)
+    updateDoubleV398(md, calibration.gearCoefficientG)
+    updateDoubleV398(md, calibration.drsCoefficientG)
+    updateIntV398(md, calibration.coastSampleCount)
+    updateIntV398(md, calibration.contributingLapCount)
+    updateIntV398(md, if (calibration.isCalibrated) 1 else 0)
+    updateIntV398(md, auditedSampleIndices.size)
+    auditedSampleIndices.toSortedSet().forEach { updateIntV398(md, it) }
+    return md.digest().toHexV398()
+}
+
+private fun updateUtf8FrameV398(md: MessageDigest, value: String) {
+    val bytes = value.toByteArray(Charsets.UTF_8)
+    updateIntV398(md, bytes.size)
+    md.update(bytes)
+}
+
+private fun updateNullableUtf8FrameV398(md: MessageDigest, value: String?) {
+    if (value == null) updateIntV398(md, -1) else updateUtf8FrameV398(md, value)
+}
+
+private fun updateNullableDoubleV398(md: MessageDigest, value: Double?) {
+    if (value == null) {
+        updateIntV398(md, 0)
+    } else {
+        updateIntV398(md, 1)
+        updateDoubleV398(md, value)
+    }
+}
+
+private fun updateIntV398(md: MessageDigest, value: Int) {
+    md.update(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(value).array())
+}
+
+private fun updateLongV398(md: MessageDigest, value: Long) {
+    md.update(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(value).array())
+}
+
+private fun updateDoubleV398(md: MessageDigest, value: Double) {
+    updateLongV398(md, value.toBits())
+}
+
+private fun ByteArray.toHexV398(): String = joinToString("") { "%02x".format(it) }
+
+private const val CALIBRATOR_VERSION_V398 = "v3.9.8-cal"
+private const val ESTIMATOR_VERSION_V398 = "v3.9.8-postload"
+private const val CALIBRATION_PROVENANCE_SCHEMA_V1 = "telemetry1-calibration-provenance-v1"
+private const val TELEMETRY_DIGEST_SCHEMA_V1 = "telemetry1-telemetry-digest-v1"
