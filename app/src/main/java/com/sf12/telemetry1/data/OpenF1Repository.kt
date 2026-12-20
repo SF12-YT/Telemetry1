@@ -86,14 +86,13 @@ data class TelemetryPoint(
     val accelerationZ: Double? = null,
     val driverAhead: String? = null,
     val distanceToDriverAhead: Double? = null,
-    // Non-null when the selected lap's brake channel has been overlaid from Blacktop.
-    // Preserve the raw provider value instead of assuming it is a percentage or Boolean.
-    val brakeValue: Double? = null,
-    // Experimental estimates after subtracting the fitted coastdown baseline.
-    // Residual deceleration can still include engine braking, MGU-K regeneration and hydraulic braking.
+    // Residual longitudinal deceleration after the multi-signal lift-off baseline.
+    // It can still include engine braking, MGU-K regeneration and hydraulic braking.
     val residualDecelerationG: Double? = null,
-    // Residual deceleration divided by an assumed grip envelope; not measured pedal position.
-    val brakingUtilisationPct: Double? = null
+    // Experimental grip-envelope proxy; this is not measured pedal position.
+    val brakingUtilisationPct: Double? = null,
+    // Telemetry/model quality score, not a probability that the hydraulic pedal is pressed.
+    val brakingConfidencePct: Double? = null
 )
 
 /**
