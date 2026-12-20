@@ -438,6 +438,8 @@ private fun Telemetry1App() {
             }
             brakeCalibrationEntry = resolvedEntry
             brakeCalibration = resolvedEntry.calibration
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             brakeCalibrationEntry = null
             brakeCalibration = BrakeCalibration.fallback()
