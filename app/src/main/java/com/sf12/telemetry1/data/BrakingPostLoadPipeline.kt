@@ -14,7 +14,8 @@ data class CalibrationScopeKeyV398(
     val conditionTag: String? = null
 ) {
     fun deterministicId(): String =
-        "\$calibratorVersion|\$driverId|\$sessionId|\$stintId|\${conditionTag ?: "ALL"}|\$coastInputsDigest"
+        listOf(calibratorVersion, driverId, sessionId, stintId, conditionTag ?: "ALL", coastInputsDigest)
+            .joinToString("|")
 }
 
 data class LapTelemetryInputV398(
@@ -43,7 +44,7 @@ data class CachedCalibrationEntryV398(
 
 enum class SegmentStatusV398 { SUCCESS, NUMERICAL_FAILURE }
 
-data class RtsSegmentMetaV398(
+data class BrakingSegmentMetaV398(
     val sourceStartIndex: Int,
     val sourceEndExclusive: Int,
     val status: SegmentStatusV398,
@@ -53,7 +54,7 @@ data class RtsSegmentMetaV398(
 data class CachedLapBrakingEntryV398(
     val key: LapEstimateCacheKeyV398,
     val samples: List<TelemetryPoint>,
-    val segments: List<RtsSegmentMetaV398>
+    val segments: List<BrakingSegmentMetaV398>
 )
 
 class BrakingNumericalExceptionV398(message: String, cause: Throwable? = null) :
@@ -80,7 +81,7 @@ class BrakingPostLoadPipelineV398(
         require(maxLapEntries > 0)
     }
 
-    private data class CalibrationCacheKey(val scopeId: String, val coastInputsDigest: String)
+    private data class CalibrationCacheKey(val scope: CalibrationScopeKeyV398, val coastInputsDigest: String)
 
     private val calibrationCache = object : LinkedHashMap<CalibrationCacheKey, CachedCalibrationEntryV398>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CalibrationCacheKey, CachedCalibrationEntryV398>?): Boolean =
@@ -100,7 +101,7 @@ class BrakingPostLoadPipelineV398(
     ): CachedCalibrationEntryV398 {
         val digest = telemetryDigestV398(coastInputs.flatten())
         val resolvedScope = scope.copy(coastInputsDigest = digest)
-        val cacheKey = CalibrationCacheKey(resolvedScope.deterministicId(), digest)
+        val cacheKey = CalibrationCacheKey(resolvedScope, digest)
         calibrationCache[cacheKey]?.let {
             return it.copy(auditedSampleIndices = it.auditedSampleIndices.toSet())
         }
@@ -141,7 +142,7 @@ class BrakingPostLoadPipelineV398(
         }
 
         val estimated = rawSnapshot.toMutableList()
-        val metadata = ArrayList<RtsSegmentMetaV398>()
+        val metadata = ArrayList<BrakingSegmentMetaV398>()
         for ((start, endExclusive) in splitOnDiscontinuitiesV398(rawSnapshot, maxGapSeconds)) {
             val segment = rawSnapshot.subList(start, endExclusive)
             try {
@@ -156,10 +157,10 @@ class BrakingPostLoadPipelineV398(
                     throw BrakingNumericalExceptionV398("Estimator returned invalid segment output")
                 }
                 for (offset in result.indices) estimated[start + offset] = result[offset]
-                metadata += RtsSegmentMetaV398(start, endExclusive, SegmentStatusV398.SUCCESS)
+                metadata += BrakingSegmentMetaV398(start, endExclusive, SegmentStatusV398.SUCCESS)
             } catch (failure: BrakingNumericalExceptionV398) {
                 // Programming and contract exceptions are deliberately not swallowed.
-                metadata += RtsSegmentMetaV398(
+                metadata += BrakingSegmentMetaV398(
                     start, endExclusive, SegmentStatusV398.NUMERICAL_FAILURE,
                     failure.message ?: "Numerical estimation failure"
                 )
