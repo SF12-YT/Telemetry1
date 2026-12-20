@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
@@ -173,7 +175,8 @@ private fun Telemetry1App() {
     var selectedMetrics by remember { mutableStateOf(setOf(TelemetryMetric.SPEED)) }
     var gridTelemetry by remember { mutableStateOf(emptyList<GridDriverTelemetry>()) }
     var gridLoading by remember { mutableStateOf(false) }
-    var showGrid by remember { mutableStateOf(true) }
+    var showGrid by remember { mutableStateOf(false) }
+    var gridSelection by remember { mutableStateOf<Set<Int>?>(null) }
     var followCloseUp by remember { mutableStateOf(false) }
     var playbackIndex by remember { mutableIntStateOf(0) }
     var playbackPosition by remember { mutableFloatStateOf(0f) }
@@ -352,10 +355,10 @@ private fun Telemetry1App() {
         }
     }
 
-    LaunchedEffect(selectedSession?.key, selectedLap?.number) {
+    LaunchedEffect(selectedSession?.key, selectedLap?.number, showGrid) {
         val session = selectedSession
         val lap = selectedLap
-        if (session == null || lap == null) {
+        if (!showGrid || session == null || lap == null) {
             gridTelemetry = emptyList()
             return@LaunchedEffect
         }
@@ -592,6 +595,8 @@ private fun Telemetry1App() {
                         gridLoading = gridLoading,
                         showGrid = showGrid,
                         onShowGridChange = { showGrid = it },
+                        gridSelection = gridSelection,
+                        onGridSelectionChange = { gridSelection = it },
                         followCloseUp = followCloseUp,
                         onFollowChange = { followCloseUp = it }
                     )
@@ -1077,6 +1082,8 @@ private fun CircuitMapPanel(
     gridLoading: Boolean,
     showGrid: Boolean,
     onShowGridChange: (Boolean) -> Unit,
+    gridSelection: Set<Int>?,
+    onGridSelectionChange: (Set<Int>?) -> Unit,
     followCloseUp: Boolean,
     onFollowChange: (Boolean) -> Unit
 ) {
@@ -1106,8 +1113,8 @@ private fun CircuitMapPanel(
         val dy = (corner.y - currentY) / spanY
         dx * dx + dy * dy
     } else null
-    val gridDots = remember(gridDrivers, position) {
-        gridDrivers.mapNotNull { entry ->
+    val gridDots = remember(gridDrivers, position, gridSelection) {
+        gridDrivers.filter { gridSelection == null || it.driver.number in gridSelection }.mapNotNull { entry ->
             val samples = entry.points
             if (samples.isEmpty()) return@mapNotNull null
             val p = (position / points.lastIndex.coerceAtLeast(1) * samples.lastIndex).coerceIn(0f, samples.lastIndex.toFloat())
@@ -1150,7 +1157,7 @@ private fun CircuitMapPanel(
                 FilterChip(
                     selected = showGrid,
                     onClick = { onShowGridChange(!showGrid) },
-                    label = { Text(if (showGrid) "WHOLE GRID" else "SINGLE CAR", fontSize = 9.sp) },
+                    label = { Text(if (showGrid) "GRID ON" else "GRID OFF", fontSize = 9.sp) },
                     colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF263D52), selectedLabelColor = Color.White, labelColor = TextMuted)
                 )
                 FilterChip(
@@ -1160,9 +1167,34 @@ private fun CircuitMapPanel(
                     colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF263D52), selectedLabelColor = Color.White, labelColor = TextMuted)
                 )
                 if (gridLoading) {
-                    Text("LOADING GRID…", color = TextMuted, fontSize = 8.sp, modifier = Modifier.align(Alignment.CenterVertically))
+                    Text("LOADING…", color = TextMuted, fontSize = 8.sp, modifier = Modifier.align(Alignment.CenterVertically))
                 } else if (showGrid) {
                     Text("${gridDots.size} cars", color = TextMuted, fontSize = 9.sp, modifier = Modifier.align(Alignment.CenterVertically))
+                }
+            }
+            if (showGrid && gridDrivers.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    gridDrivers.forEach { entry ->
+                        val allSelected = gridSelection == null
+                        val selected = allSelected || entry.driver.number in gridSelection.orEmpty()
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                val current = gridSelection ?: gridDrivers.map { it.driver.number }.toSet()
+                                val next = if (entry.driver.number in current) current - entry.driver.number else current + entry.driver.number
+                                onGridSelectionChange(if (next.size == gridDrivers.size) null else next)
+                            },
+                            label = { Text(entry.driver.acronym, fontSize = 8.sp) },
+                            colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = teamDotColor(entry.driver.teamColour).copy(alpha = 0.24f),
+                                selectedLabelColor = teamDotColor(entry.driver.teamColour),
+                                labelColor = TextMuted
+                            )
+                        )
+                    }
                 }
             }
             Canvas(Modifier.fillMaxWidth().height(if (followCloseUp) 220.dp else 190.dp)) {
