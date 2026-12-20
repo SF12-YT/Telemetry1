@@ -428,7 +428,7 @@ private fun Telemetry1App() {
                     ),
                     coastInputs = sessionSamples
                 ) {
-                    brakeEstimator.fitSessionCoastdown(sessionSamples)
+                    brakeEstimator.fitSessionCoastdownRts(sessionSamples)
                 }
             }
             brakeCalibrationEntry = resolvedEntry
