@@ -157,7 +157,7 @@ private enum class TelemetryMetric(
     LONGITUDINAL_G("Long G", "G", Color(0xFFFF9B55)),
     LATERAL_G("Lat G", "G", Color(0xFF62C4FF)),
     BRAKING_CONFIDENCE("Confidence", "%", Color(0xFFFFD166)),
-    BRAKING_UNCERTAINTY("Brake σ", "G", Color(0xFF9B8CFF))
+    BRAKING_UNCERTAINTY("RTS σ", "G", Color(0xFF9B8CFF))
 }
 
 private data class MetricSeries(
