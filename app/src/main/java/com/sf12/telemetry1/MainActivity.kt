@@ -156,7 +156,8 @@ private enum class TelemetryMetric(
     RPM("RPM", "rpm", Color(0xFFB58BFF)),
     LONGITUDINAL_G("Long G", "G", Color(0xFFFF9B55)),
     LATERAL_G("Lat G", "G", Color(0xFF62C4FF)),
-    BRAKING_CONFIDENCE("Confidence", "%", Color(0xFFFFD166))
+    BRAKING_CONFIDENCE("Confidence", "%", Color(0xFFFFD166)),
+    BRAKING_UNCERTAINTY("Brake σ", "G", Color(0xFF9B8CFF))
 }
 
 private data class MetricSeries(
@@ -1066,6 +1067,7 @@ private fun MetricChart(
                     TelemetryMetric.LONGITUDINAL_G -> point.accelerationX?.div(9.80665) ?: 0.0
                     TelemetryMetric.LATERAL_G -> point.accelerationY?.div(9.80665) ?: 0.0
                     TelemetryMetric.BRAKING_CONFIDENCE -> point.brakingConfidencePct ?: 0.0
+                    TelemetryMetric.BRAKING_UNCERTAINTY -> point.brakingContributionUncertaintyG ?: 0.0
                 }
             }
             val maximum = when (metric) {
@@ -1078,7 +1080,8 @@ private fun MetricChart(
                 TelemetryMetric.BRAKE_STATE,
                 TelemetryMetric.RESIDUAL_DECELERATION,
                 TelemetryMetric.BRAKING_UTILISATION,
-                TelemetryMetric.BRAKING_CONFIDENCE
+                TelemetryMetric.BRAKING_CONFIDENCE,
+                TelemetryMetric.BRAKING_UNCERTAINTY
             )
             MetricSeries(
                 metric,
@@ -1642,5 +1645,6 @@ private fun formatMetric(value: Double, metric: TelemetryMetric): String {
         TelemetryMetric.RPM -> "${compactNumber(value.roundToInt())} ${metric.unit}"
         TelemetryMetric.LONGITUDINAL_G, TelemetryMetric.LATERAL_G -> String.format(Locale.US, "%.2f G", value)
         TelemetryMetric.BRAKING_CONFIDENCE -> String.format(Locale.US, "%.0f%%", value)
+        TelemetryMetric.BRAKING_UNCERTAINTY -> String.format(Locale.US, "%.2f G", value)
     }
 }
