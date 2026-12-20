@@ -141,6 +141,12 @@ class BrakingPostLoadPipelineV398Test {
 
         assertEquals(first.key, second.key)
         assertEquals(first.samples, second.samples)
+        assertTrue(input.samples.all {
+            it.residualDecelerationG == null &&
+                it.brakingUtilisationPct == null &&
+                it.brakingConfidencePct == null &&
+                it.brakingContributionUncertaintyG == null
+        })
         assertEquals(0 to 1, pipeline.cacheSizes())
         assertTrue(first.segments.all { it.status == SegmentStatusV398.SUCCESS })
     }
