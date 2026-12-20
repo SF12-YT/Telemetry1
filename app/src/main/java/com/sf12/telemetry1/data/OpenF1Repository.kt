@@ -1,6 +1,11 @@
 package com.sf12.telemetry1.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -43,7 +48,8 @@ data class F1Driver(
     val acronym: String,
     val fullName: String,
     val teamName: String,
-    val teamColour: String
+    val teamColour: String,
+    val tCamColour: String = "FFFFFF"
 )
 
 data class F1Lap(
@@ -59,6 +65,8 @@ data class F1Lap(
     val stint: Int? = null,
     val position: Int? = null
 )
+
+data class GridDriverTelemetry(val driver: F1Driver, val points: List<TelemetryPoint>)
 
 data class TelemetryPoint(
     val date: Instant,
@@ -164,7 +172,8 @@ class TelemetryRepository {
                         acronym = code,
                         fullName = listOf(first, last).filter { it.isNotBlank() }.joinToString(" ").ifBlank { code },
                         teamName = item.text("team").orEmpty(),
-                        teamColour = item.text("tc")?.removePrefix("#") ?: "E53935"
+                        teamColour = item.text("tc")?.removePrefix("#") ?: "E53935",
+                        tCamColour = (item.text("tcam") ?: item.text("tcamColour") ?: item.text("camColour") ?: item.text("cam"))?.removePrefix("#") ?: "FFFFFF"
                     )
                 )
             }
@@ -275,6 +284,23 @@ class TelemetryRepository {
         } catch (_: Exception) {
             null
         }
+    }
+
+    suspend fun getGridTelemetry(sessionKey: Int, lapNumber: Int): List<GridDriverTelemetry> = coroutineScope {
+        val drivers = driversBySession[sessionKey] ?: getDrivers(sessionKey)
+        val semaphore = Semaphore(4)
+        drivers.map { driver ->
+            async {
+                semaphore.withPermit {
+                    try {
+                        val lap = getLaps(sessionKey, driver.number).firstOrNull { it.number == lapNumber }
+                        if (lap == null) null else GridDriverTelemetry(driver, getTelemetry(sessionKey, driver.number, lap))
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+        }.awaitAll().filterNotNull()
     }
 
     suspend fun getTelemetry(
