@@ -16,8 +16,15 @@ import java.util.concurrent.TimeUnit
 data class Meeting(
     val key: Int,
     val name: String,
-    val location: String
+    val location: String,
+    val circuitInfoUrl: String? = null
 )
+
+data class CircuitCorner(val number: Int, val x: Double, val y: Double)
+
+data class CircuitInfo(val corners: List<CircuitCorner>, val rotation: Double)
+
+data class SessionSectorTime(val driverNumber: Int, val sector1: Double?, val sector2: Double?, val sector3: Double?)
 
 data class F1Session(
     val key: Int,
@@ -51,7 +58,9 @@ data class TelemetryPoint(
     val gear: Int,
     val throttle: Double,
     val brake: Boolean,
-    val drs: Int
+    val drs: Int,
+    val x: Double? = null,
+    val y: Double? = null
 )
 
 class OpenF1Repository {
@@ -70,7 +79,8 @@ class OpenF1Repository {
             Meeting(
                 key = item.optInt("meeting_key", -1),
                 name = item.text("meeting_name") ?: "Unknown meeting",
-                location = item.text("location") ?: item.text("country_name") ?: ""
+                location = item.text("location") ?: item.text("country_name") ?: "",
+                circuitInfoUrl = item.text("circuit_info_url")
             )
         }.filter { it.key > 0 }
     }
@@ -132,6 +142,45 @@ class OpenF1Repository {
             .sortedBy { it.number }
     }
 
+    suspend fun getSessionSectorTimes(sessionKey: Int): List<SessionSectorTime> {
+        val json = getArray("laps", listOf("session_key" to sessionKey.toString()))
+        return json.toObjectsNotNull { item ->
+            val driver = item.optInt("driver_number", -1)
+            if (driver <= 0) null else SessionSectorTime(
+                driverNumber = driver,
+                sector1 = item.optNullableDouble("duration_sector_1"),
+                sector2 = item.optNullableDouble("duration_sector_2"),
+                sector3 = item.optNullableDouble("duration_sector_3")
+            )
+        }
+    }
+
+    suspend fun getCircuitInfo(url: String?): CircuitInfo? = withContext(Dispatchers.IO) {
+        if (url.isNullOrBlank()) return@withContext null
+        try {
+            val request = Request.Builder().url(url).header("Accept", "application/json").get().build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val body = response.body?.string().orEmpty()
+                val root = JSONObject(body)
+                val corners = root.optJSONArray("corners") ?: JSONArray()
+                val parsed = buildList {
+                    for (i in 0 until corners.length()) {
+                        val corner = corners.optJSONObject(i) ?: continue
+                        val position = corner.optJSONObject("trackPosition") ?: corner
+                        val number = corner.optInt("number", -1)
+                        val x = position.optDouble("x", Double.NaN)
+                        val y = position.optDouble("y", Double.NaN)
+                        if (number > 0 && x.isFinite() && y.isFinite()) add(CircuitCorner(number, x, y))
+                    }
+                }
+                CircuitInfo(parsed, root.optDouble("rotation", 0.0)).takeIf { it.corners.isNotEmpty() }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun getTelemetry(
         sessionKey: Int,
         driverNumber: Int,
@@ -151,22 +200,40 @@ class OpenF1Repository {
             )
         )
 
-        return json.toObjectsNotNull { item ->
+        val carPoints = json.toObjectsNotNull { item ->
             val date = item.text("date")?.let(::parseInstant)
-            if (date == null) {
-                null
-            } else {
-                TelemetryPoint(
-                    date = date,
-                    speed = item.optDouble("speed", 0.0),
-                    rpm = item.optInt("rpm", 0),
-                    gear = item.optInt("n_gear", 0),
-                    throttle = item.optDouble("throttle", 0.0),
-                    brake = item.optInt("brake", 0) != 0,
-                    drs = item.optInt("drs", 0)
-                )
-            }
+            if (date == null) null else TelemetryPoint(
+                date = date,
+                speed = item.optDouble("speed", 0.0),
+                rpm = item.optInt("rpm", 0),
+                gear = item.optInt("n_gear", 0),
+                throttle = item.optDouble("throttle", 0.0),
+                brake = item.optInt("brake", 0) != 0,
+                drs = item.optInt("drs", 0)
+            )
         }.sortedBy { it.date }
+
+        val locationJson = getArray(
+            "location",
+            listOf(
+                "session_key" to sessionKey.toString(),
+                "driver_number" to driverNumber.toString(),
+                "date>" to from,
+                "date<" to to
+            )
+        )
+        val locations = locationJson.toObjectsNotNull { item ->
+            val date = item.text("date")?.let(::parseInstant)
+            val x = item.optDouble("x", Double.NaN)
+            val y = item.optDouble("y", Double.NaN)
+            if (date == null || !x.isFinite() || !y.isFinite()) null else Triple(date, x, y)
+        }.sortedBy { it.first }
+
+        return carPoints.map { point ->
+            val nearest = locations.minByOrNull { kotlin.math.abs(it.first.toEpochMilli() - point.date.toEpochMilli()) }
+                ?.takeIf { kotlin.math.abs(it.first.toEpochMilli() - point.date.toEpochMilli()) <= 1200L }
+            if (nearest == null) point else point.copy(x = nearest.second, y = nearest.third)
+        }
     }
 
     private suspend fun getArray(
