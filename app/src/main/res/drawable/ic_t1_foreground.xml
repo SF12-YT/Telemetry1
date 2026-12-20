@@ -4,10 +4,16 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M10,25 L69,25 L60,43 L45,43 L24,87 L4,87 L25,43 L1,43 Z" />
-    <path
-        android:fillColor="#FFFF3038"
-        android:pathData="M74,25 L103,25 L82,87 L62,87 L77,45 L60,45 L68,30 Z" />
+    <group
+        android:scaleX="0.82"
+        android:scaleY="0.82"
+        android:pivotX="54"
+        android:pivotY="54">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M10,25 L69,25 L60,43 L45,43 L24,87 L4,87 L25,43 L1,43 Z" />
+        <path
+            android:fillColor="#FFFF3038"
+            android:pathData="M74,25 L103,25 L82,87 L62,87 L77,45 L60,45 L68,30 Z" />
+    </group>
 </vector>
