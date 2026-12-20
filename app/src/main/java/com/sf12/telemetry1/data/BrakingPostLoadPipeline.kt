@@ -8,6 +8,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 
 data class CalibrationScopeKeyV398(
     val driverId: String,
@@ -105,12 +106,12 @@ class BrakingPostLoadPipelineV398(
     private val lapStripes = Array(32) { Mutex() }
 
     // Lightweight aggregate diagnostics; no per-sample instrumentation or allocations.
-    private var calibrationWaitNanos = 0L
-    private var lapWaitNanos = 0L
-    private var calibrationComputeNanos = 0L
-    private var lapComputeNanos = 0L
-    private var calibrationContentionEvents = 0L
-    private var lapContentionEvents = 0L
+    private val calibrationWaitNanos = AtomicLong()
+    private val lapWaitNanos = AtomicLong()
+    private val calibrationComputeNanos = AtomicLong()
+    private val lapComputeNanos = AtomicLong()
+    private val calibrationContentionEvents = AtomicLong()
+    private val lapContentionEvents = AtomicLong()
 
     suspend fun resolveCalibration(
         scope: CalibrationScopeKeyV398,
@@ -126,8 +127,10 @@ class BrakingPostLoadPipelineV398(
         val contended = !stripe.tryLock()
         if (contended) stripe.lock()
         val acquired = System.nanoTime()
-        if (contended) calibrationContentionEvents++
-        calibrationWaitNanos += (acquired - waitStart).coerceAtLeast(0L)
+        if (contended) {
+            calibrationContentionEvents.incrementAndGet()
+            calibrationWaitNanos.addAndGet((acquired - waitStart).coerceAtLeast(0L))
+        }
         try {
             currentCoroutineContext().ensureActive()
             synchronized(cacheLock) {
@@ -138,7 +141,7 @@ class BrakingPostLoadPipelineV398(
 
             val computeStart = System.nanoTime()
             val calibration = calibrate()
-            calibrationComputeNanos += (System.nanoTime() - computeStart).coerceAtLeast(0L)
+            calibrationComputeNanos.addAndGet((System.nanoTime() - computeStart).coerceAtLeast(0L))
             validateCalibration(calibration)
             val provenance = calibrationProvenanceDigestV398(resolvedScope, calibration, emptySet())
             val entry = CachedCalibrationEntryV398(
@@ -210,8 +213,10 @@ class BrakingPostLoadPipelineV398(
         val contended = !stripe.tryLock()
         if (contended) stripe.lock()
         val acquired = System.nanoTime()
-        if (contended) lapContentionEvents++
-        lapWaitNanos += (acquired - waitStart).coerceAtLeast(0L)
+        if (contended) {
+            lapContentionEvents.incrementAndGet()
+            lapWaitNanos.addAndGet((acquired - waitStart).coerceAtLeast(0L))
+        }
         try {
             currentCoroutineContext().ensureActive()
             synchronized(cacheLock) {
@@ -253,7 +258,7 @@ class BrakingPostLoadPipelineV398(
                     )
                 }
             }
-            lapComputeNanos += (System.nanoTime() - computeStart).coerceAtLeast(0L)
+            lapComputeNanos.addAndGet((System.nanoTime() - computeStart).coerceAtLeast(0L))
 
             val entry = CachedLapBrakingEntryV398(key, estimated.toList(), metadata.toList())
             currentCoroutineContext().ensureActive()
@@ -306,9 +311,9 @@ class BrakingPostLoadPipelineV398(
 
     fun performanceSnapshot(): PerformanceSnapshot = synchronized(cacheLock) {
         PerformanceSnapshot(
-            calibrationWaitNanos, lapWaitNanos,
-            calibrationComputeNanos, lapComputeNanos,
-            calibrationContentionEvents, lapContentionEvents
+            calibrationWaitNanos.get(), lapWaitNanos.get(),
+            calibrationComputeNanos.get(), lapComputeNanos.get(),
+            calibrationContentionEvents.get(), lapContentionEvents.get()
         )
     }
 
