@@ -27,6 +27,7 @@ data class LapTelemetryInputV398(
 
 data class LapEstimateCacheKeyV398(
     val driverId: String,
+    val sessionId: String,
     val lapId: String,
     val lapTelemetryDigest: String,
     val calibrationId: String,
@@ -132,10 +133,12 @@ class BrakingPostLoadPipelineV398(
         val rawSnapshot = input.samples.toList()
         val key = LapEstimateCacheKeyV398(
             driverId = input.driverId,
+            sessionId = input.sessionId,
             lapId = input.lapId,
             lapTelemetryDigest = telemetryDigestV398(rawSnapshot),
             calibrationId = calibration.calibrationId,
-            calibrationProvenanceDigest = calibration.provenanceDigest
+            calibrationProvenanceDigest = calibration.provenanceDigest,
+            estimatorVersion = "\$ESTIMATOR_VERSION_V398-gap-\${maxGapSeconds.toBits()}"
         )
         lapCache[key]?.let {
             return it.copy(samples = it.samples.toList(), segments = it.segments.toList())
