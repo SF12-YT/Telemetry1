@@ -146,8 +146,8 @@ class OpenF1Repository {
             listOf(
                 "session_key" to sessionKey.toString(),
                 "driver_number" to driverNumber.toString(),
-                "date>=" to from,
-                "date<=" to to
+                "date>" to from,
+                "date<" to to
             )
         )
 
