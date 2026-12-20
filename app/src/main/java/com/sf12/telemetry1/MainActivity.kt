@@ -1398,6 +1398,7 @@ private fun BottomTelemetryDock(
     val hasBrakeEstimate = a.residualDecelerationG != null || b.residualDecelerationG != null
     val brakeUtilisationAvailable = a.brakingUtilisationPct != null || b.brakingUtilisationPct != null
     val brakeUtilisationFraction = (brakingUtilisation / 100.0).toFloat().coerceIn(0f, 1f)
+    val brakingConfidence = if (fraction < 0.5f) a.brakingConfidencePct else b.brakingConfidencePct
     val drs = if (fraction < 0.5f) a.drs else b.drs
     val drsActive = drs in listOf(10, 12, 14)
     val sectorValues = listOf(lap?.sector1, lap?.sector2, lap?.sector3)
@@ -1494,6 +1495,17 @@ private fun BottomTelemetryDock(
                         )
                     }
                 }
+                if (brakingConfidence != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("ESTIMATE CONFIDENCE", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            String.format(Locale.US, "%.0f%%", brakingConfidence),
+                            color = TextMuted,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Text(if (drsActive) "DRS ACTIVE" else "DRS —", color = if (drsActive) Color(0xFF70DDBE) else TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                 }
@@ -1582,5 +1594,7 @@ private fun formatMetric(value: Double, metric: TelemetryMetric): String {
         TelemetryMetric.RESIDUAL_DECELERATION -> String.format(Locale.US, "%.2f G", value)
         TelemetryMetric.BRAKING_UTILISATION -> String.format(Locale.US, "%.0f%%", value)
         TelemetryMetric.RPM -> "${compactNumber(value.roundToInt())} ${metric.unit}"
+        TelemetryMetric.LONGITUDINAL_G, TelemetryMetric.LATERAL_G -> String.format(Locale.US, "%.2f G", value)
+        TelemetryMetric.BRAKING_CONFIDENCE -> String.format(Locale.US, "%.0f%%", value)
     }
 }
