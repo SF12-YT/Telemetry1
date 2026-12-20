@@ -1,0 +1,68 @@
+package com.sf12.telemetry1.data
+
+import java.time.Instant
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class RaceControlFlagTest {
+    private val t0 = Instant.parse("2025-03-16T04:00:00Z")
+
+    private fun event(
+        seconds: Long,
+        flag: String,
+        scope: String,
+        sector: Int? = null,
+        driver: Int? = null
+    ) = RaceControlEvent(
+        date = t0.plusSeconds(seconds),
+        flag = flag,
+        scope = scope,
+        sector = sector,
+        driverNumber = driver,
+        category = "Flag",
+        message = flag
+    )
+
+    @Test
+    fun playbackTimeControlsWhichFlagIsVisible() {
+        val events = listOf(
+            event(5, "YELLOW", "Track"),
+            event(12, "GREEN", "Track")
+        )
+
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(4), 4, 1))
+        assertEquals("YELLOW", activeRaceControlFlag(events, t0.plusSeconds(8), 4, 1)?.flag)
+        assertEquals("GREEN", activeRaceControlFlag(events, t0.plusSeconds(15), 4, 1)?.flag)
+    }
+
+    @Test
+    fun blueFlagIsLimitedToTheNamedDriver() {
+        val events = listOf(event(5, "BLUE", "Driver", driver = 44))
+
+        assertEquals("BLUE", activeRaceControlFlag(events, t0.plusSeconds(8), 44, 1)?.flag)
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(8), 16, 1))
+    }
+
+    @Test
+    fun redFlagOverridesDriverSpecificBlueFlag() {
+        val events = listOf(
+            event(5, "BLUE", "Driver", driver = 44),
+            event(6, "RED", "Track")
+        )
+
+        assertEquals("RED", activeRaceControlFlag(events, t0.plusSeconds(8), 44, 1)?.flag)
+    }
+
+    @Test
+    fun sectorYellowOnlyAppliesToTheCurrentSectorAndClears() {
+        val events = listOf(
+            event(5, "YELLOW", "Sector", sector = 2),
+            event(10, "CLEAR", "Sector", sector = 2)
+        )
+
+        assertEquals("YELLOW", activeRaceControlFlag(events, t0.plusSeconds(8), 4, 2)?.flag)
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(8), 4, 1))
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(12), 4, 2))
+    }
+}
