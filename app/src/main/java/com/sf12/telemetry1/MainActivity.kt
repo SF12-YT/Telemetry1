@@ -444,7 +444,7 @@ private fun Telemetry1App() {
     // Resolve calibration first, then use the provenance-aware post-load cache.
     // Raw provider samples remain untouched and playback never runs estimation.
     LaunchedEffect(
-        telemetry.size,
+        telemetry,
         selectedSession?.key,
         selectedDriver?.number,
         selectedLap?.number,
