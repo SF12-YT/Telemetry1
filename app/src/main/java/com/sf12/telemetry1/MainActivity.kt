@@ -1038,7 +1038,7 @@ private fun MetricChart(
                 }
             }
             val brakeMaximum = values.maxOrNull() ?: 1.0
-            val chartMaximum = if (brakeMaximum <= 1.0) 1.0 else if (brakeMaximum <= 100.0) 100.0 else brakeMaximum
+            val chartMaximum = brakeMaximum.takeIf { it > 0.0 } ?: 1.0
             MetricSeries(
                 metric,
                 values,
@@ -1405,7 +1405,7 @@ private fun BottomTelemetryDock(
     val brakeValues = points.map { it.brakeValue ?: if (it.brake) 1.0 else 0.0 }
     val brakeIsBinary = brakeValues.all { it == 0.0 || it == 1.0 }
     val maximumBrake = brakeValues.maxOrNull() ?: 1.0
-    val brakeScale = if (maximumBrake <= 1.0) 1.0 else if (maximumBrake <= 100.0) 100.0 else maximumBrake
+    val brakeScale = maximumBrake.takeIf { it > 0.0 } ?: 1.0
     val brakeFraction = (brake / brakeScale).toFloat().coerceIn(0f, 1f)
     val drs = if (fraction < 0.5f) a.drs else b.drs
     val drsActive = drs in listOf(10, 12, 14)
