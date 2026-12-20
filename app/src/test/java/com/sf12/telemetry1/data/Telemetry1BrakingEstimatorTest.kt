@@ -71,6 +71,36 @@ class Telemetry1BrakingEstimatorTest {
     }
 
     @Test
+    fun rtsSessionCalibrationUsesSpeedOnlyDynamics() {
+        val laps = (0..2).map { lapIndex -> buildLiftOffLap(lapIndex) }
+        val calibration = Telemetry1BrakingEstimator().fitSessionCoastdownRts(laps)
+
+        assertTrue("RTS coastdown calibration should succeed", calibration.isCalibrated)
+        assertTrue(calibration.coastSampleCount >= 30)
+        assertTrue(calibration.c0.isFinite() && calibration.c2.isFinite())
+    }
+
+    @Test
+    fun rtsLapEstimateProvidesFiniteContributionUncertainty() {
+        val points = (0..20).map { index ->
+            val timeMs = index * 270L
+            val speedMs = 80.0 - index * 0.75
+            point(
+                timeMs = timeMs,
+                speedKph = speedMs * 3.6,
+                brake = index in 3..15,
+                throttle = 0.0,
+                accelerationX = 123.0
+            )
+        }
+
+        val result = Telemetry1BrakingEstimator().estimateLapRts(points, BrakeCalibration.fallback())
+
+        assertTrue(result.all { (it.brakingContributionUncertaintyG ?: Double.NaN).isFinite() })
+        assertTrue(result.all { (it.brakingConfidencePct ?: -1.0) in 0.0..100.0 })
+    }
+
+    @Test
     fun fallbackCalibrationIsExplicitlyUncalibrated() {
         val calibration = Telemetry1BrakingEstimator().fitSessionCoastdown(emptyList())
         assertFalse(calibration.isCalibrated)
