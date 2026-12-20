@@ -69,6 +69,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.sf12.telemetry1.data.BlacktopKeyStore
+import com.sf12.telemetry1.data.BrakeCalibration
+import com.sf12.telemetry1.data.Telemetry1BrakingEstimator
 import com.sf12.telemetry1.data.BlacktopRepository
 import com.sf12.telemetry1.data.F1Driver
 import com.sf12.telemetry1.R
@@ -86,6 +88,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import androidx.compose.runtime.withFrameNanos
 
 private val AppBackground = Color(0xFF090B0F)
@@ -130,7 +135,9 @@ private enum class TelemetryMetric(
 ) {
     SPEED("Speed", "km/h", Color(0xFF55A7FF)),
     THROTTLE("Throttle", "%", Color(0xFF42C98F)),
-    BRAKE("Brake", "raw", Color(0xFFFF4D55)),
+    BRAKE_STATE("Brake state", "state", Color(0xFFFF4D55)),
+    RESIDUAL_DECELERATION("Residual G", "G", Color(0xFFFF9B55)),
+    BRAKING_UTILISATION("Braking util.", "%", Color(0xFFFFD166)),
     RPM("RPM", "rpm", Color(0xFFB58BFF))
 }
 
@@ -168,7 +175,10 @@ private fun Telemetry1App() {
     val context = LocalContext.current
     val repository = remember { TelemetryRepository() }
     val blacktopRepository = remember { BlacktopRepository() }
+    val brakeEstimator = remember { Telemetry1BrakingEstimator() }
     val blacktopKeyStore = remember { BlacktopKeyStore(context.applicationContext) }
+    var brakeCalibration by remember { mutableStateOf(BrakeCalibration.fallback()) }
+    var brakeCalibrationBusy by remember { mutableStateOf(false) }
     var blacktopKeyInput by remember { mutableStateOf("") }
     var blacktopKeyConfigured by remember { mutableStateOf(blacktopKeyStore.hasKey()) }
     var blacktopKeyRevision by remember { mutableIntStateOf(0) }
@@ -365,6 +375,58 @@ private fun Telemetry1App() {
         }
         if (previousLap != null) {
             try { repository.getTelemetry(session.key, driver.number, previousLap) } catch (_: Exception) { }
+        }
+    }
+
+
+    // Build a per-driver coastdown baseline from evenly spaced laps across
+    // this session. A bounded sample avoids downloading every lap on mobile.
+    LaunchedEffect(selectedSession?.key, selectedDriver?.number, laps.map { it.number }) {
+        val session = selectedSession
+        val driver = selectedDriver
+        if (session == null || driver == null || laps.isEmpty()) {
+            brakeCalibration = BrakeCalibration.fallback()
+            brakeCalibrationBusy = false
+            return@LaunchedEffect
+        }
+
+        brakeCalibration = BrakeCalibration.fallback()
+        brakeCalibrationBusy = true
+        try {
+            val calibrationLaps = selectCalibrationLaps(laps, 10)
+            val sessionSamples = coroutineScope {
+                val semaphore = Semaphore(3)
+                calibrationLaps.map { calibrationLap ->
+                    async {
+                        semaphore.withPermit {
+                            repository.getTelemetry(session.key, driver.number, calibrationLap)
+                        }
+                    }
+                }.awaitAll()
+            }
+            brakeCalibration = withContext(Dispatchers.Default) {
+                brakeEstimator.fitSessionCoastdown(sessionSamples)
+            }
+        } catch (_: Exception) {
+            brakeCalibration = BrakeCalibration.fallback()
+        } finally {
+            brakeCalibrationBusy = false
+        }
+    }
+
+    // Recalculate derived channels when a new lap or calibration is installed.
+    // The raw brake switch and provider samples remain unchanged.
+    LaunchedEffect(
+        telemetry.size,
+        selectedSession?.key,
+        selectedDriver?.number,
+        selectedLap?.number,
+        brakeCalibration
+    ) {
+        if (telemetry.isNotEmpty()) {
+            telemetry = withContext(Dispatchers.Default) {
+                brakeEstimator.estimateLap(telemetry, brakeCalibration)
+            }
         }
     }
 
@@ -648,7 +710,10 @@ private fun Telemetry1App() {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             TelemetryMetric.entries.forEach { metric ->
                                 FilterChip(
                                     selected = metric in selectedMetrics,
@@ -668,7 +733,13 @@ private fun Telemetry1App() {
                                 )
                             }
                         }
-                        MetricChart(points = telemetry, metrics = selectedMetrics, playheadPosition = playbackPosition)
+                        MetricChart(
+                            points = telemetry,
+                            metrics = selectedMetrics,
+                            playheadPosition = playbackPosition,
+                            calibration = brakeCalibration,
+                            calibrating = brakeCalibrationBusy
+                        )
                     }
                 }
 
@@ -1020,7 +1091,9 @@ private fun StatTile(label: String, value: String, modifier: Modifier = Modifier
 private fun MetricChart(
     points: List<TelemetryPoint>,
     metrics: Set<TelemetryMetric>,
-    playheadPosition: Float
+    playheadPosition: Float,
+    calibration: BrakeCalibration,
+    calibrating: Boolean
 ) {
     val series = remember(points, metrics) {
         metrics.sortedBy { it.ordinal }.map { metric ->
@@ -1033,17 +1106,27 @@ private fun MetricChart(
                 when (metric) {
                     TelemetryMetric.SPEED -> point.speed
                     TelemetryMetric.THROTTLE -> point.throttle
-                    TelemetryMetric.BRAKE -> point.brakeValue ?: if (point.brake) 1.0 else 0.0
+                    TelemetryMetric.BRAKE_STATE -> if (point.brake) 1.0 else 0.0
+                    TelemetryMetric.RESIDUAL_DECELERATION -> point.residualDecelerationG ?: 0.0
+                    TelemetryMetric.BRAKING_UTILISATION -> point.brakingUtilisationPct ?: 0.0
                     TelemetryMetric.RPM -> point.rpm.toDouble()
                 }
             }
-            val brakeMaximum = values.maxOrNull() ?: 1.0
-            val chartMaximum = brakeMaximum.takeIf { it > 0.0 } ?: 1.0
+            val maximum = when (metric) {
+                TelemetryMetric.BRAKE_STATE -> 1.0
+                TelemetryMetric.BRAKING_UTILISATION -> 100.0
+                else -> values.maxOrNull() ?: 1.0
+            }
+            val fixedZeroMinimum = metric in setOf(
+                TelemetryMetric.BRAKE_STATE,
+                TelemetryMetric.RESIDUAL_DECELERATION,
+                TelemetryMetric.BRAKING_UTILISATION
+            )
             MetricSeries(
                 metric,
                 values,
-                if (metric == TelemetryMetric.BRAKE) 0.0 else values.minOrNull() ?: 0.0,
-                if (metric == TelemetryMetric.BRAKE) chartMaximum else values.maxOrNull() ?: 1.0
+                if (fixedZeroMinimum) 0.0 else values.minOrNull() ?: 0.0,
+                maximum.takeIf { it > 0.0 } ?: 1.0
             )
         }
     }
@@ -1107,20 +1190,28 @@ private fun MetricChart(
                     strokeWidth = 1.dp.toPx()
                 )
             }
-            val brakeValues = points.map { it.brakeValue ?: if (it.brake) 1.0 else 0.0 }
-            val binaryBrake = brakeValues.all { it == 0.0 || it == 1.0 }
             Text(
                 when {
-                    points.any { it.brakeValue != null } && binaryBrake ->
-                        "Blacktop brake channel · raw 0/1 application values."
-                    points.any { it.brakeValue != null } ->
-                        "Blacktop brake channel · raw numeric values retained on the provider's scale."
-                    else ->
-                        "TracingInsights brake channel · binary application state; no pressure percentage is inferred."
+                    calibrating -> "BRAKE MODEL · CALIBRATING FROM SESSION LAP SAMPLE…"
+                    calibration.isCalibrated -> "BRAKE MODEL · SESSION-SAMPLED · ${calibration.contributingLapCount} laps · ${calibration.coastSampleCount} coast samples"
+                    else -> "BRAKE MODEL · FALLBACK BASELINE · insufficient coast samples for calibration"
                 },
+                color = if (calibration.isCalibrated) Color(0xFFFFD166) else TextMuted,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                "Brake state is the source ON/OFF switch. Residual G subtracts the fitted coastdown baseline but can still include engine braking and MGU-K regeneration. Braking utilisation is an experimental deceleration-envelope proxy, NOT measured pedal position.",
                 color = TextMuted,
                 fontSize = 9.sp
             )
+            if (points.any { it.brakeValue != null }) {
+                Text(
+                    "Blacktop raw brake samples remain available in the brake readout; they are not used to calibrate the estimated channels.",
+                    color = TextMuted,
+                    fontSize = 9.sp
+                )
+            }
         }
     }
 }
@@ -1397,6 +1488,9 @@ private fun BottomTelemetryDock(
     val throttle = a.throttle + (b.throttle - a.throttle) * fraction
     val rpm = (a.rpm + (b.rpm - a.rpm) * fraction).roundToInt()
     val gear = if (fraction < 0.5f) a.gear else b.gear
+    val residualDeceleration = if (fraction < 0.5f) a.residualDecelerationG ?: 0.0 else b.residualDecelerationG ?: 0.0
+    val brakingUtilisation = if (fraction < 0.5f) a.brakingUtilisationPct ?: 0.0 else b.brakingUtilisationPct ?: 0.0
+    val hasBrakeEstimate = a.residualDecelerationG != null || b.residualDecelerationG != null
     val brake = if (fraction < 0.5f) {
         a.brakeValue ?: if (a.brake) 1.0 else 0.0
     } else {
@@ -1496,6 +1590,17 @@ private fun BottomTelemetryDock(
                         Box(modifier = Modifier.fillMaxWidth(brakeFraction).height(5.dp).background(Color(0xFFFF454D)))
                     }
                 }
+                if (hasBrakeEstimate) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("RESIDUAL DECEL", color = Color(0xFFFFB06F), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            String.format(Locale.US, "%.2f G  ·  UTIL. %.0f%%", residualDeceleration, brakingUtilisation),
+                            color = Color(0xFFFFB06F),
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Text(if (drsActive) "DRS ACTIVE" else "DRS —", color = if (drsActive) Color(0xFF70DDBE) else TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                 }
@@ -1547,6 +1652,15 @@ private fun positionAtTimestamp(points: List<TelemetryPoint>, timestampMillis: L
     return if (x == null || y == null) null else x to y
 }
 
+private fun selectCalibrationLaps(laps: List<F1Lap>, maximumSamples: Int): List<F1Lap> {
+    val ordered = laps.sortedBy { it.number }
+    if (ordered.size <= maximumSamples || maximumSamples < 2) return ordered
+    return (0 until maximumSamples).map { sample ->
+        val index = (sample.toDouble() * ordered.lastIndex / (maximumSamples - 1)).roundToInt()
+        ordered[index]
+    }.distinctBy { it.number }
+}
+
 private fun buildPlaybackOffsets(points: List<TelemetryPoint>): List<Long> {
     if (points.isEmpty()) return emptyList()
     val origin = points.first().date.toEpochMilli()
@@ -1571,11 +1685,9 @@ private fun formatMetric(value: Double, metric: TelemetryMetric): String {
     return when (metric) {
         TelemetryMetric.SPEED -> "${value.roundToInt()} ${metric.unit}"
         TelemetryMetric.THROTTLE -> "${value.roundToInt()}${metric.unit}"
-        TelemetryMetric.BRAKE -> if (value == 0.0 || value == 1.0) {
-            if (value > 0.0) "ON" else "OFF"
-        } else {
-            String.format(Locale.US, "%.1f", value)
-        }
+        TelemetryMetric.BRAKE_STATE -> if (value > 0.5) "ON" else "OFF"
+        TelemetryMetric.RESIDUAL_DECELERATION -> String.format(Locale.US, "%.2f G", value)
+        TelemetryMetric.BRAKING_UTILISATION -> String.format(Locale.US, "%.0f%%", value)
         TelemetryMetric.RPM -> "${compactNumber(value.roundToInt())} ${metric.unit}"
     }
 }
