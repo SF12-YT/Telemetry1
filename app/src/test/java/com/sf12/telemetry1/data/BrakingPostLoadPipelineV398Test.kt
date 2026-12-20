@@ -62,10 +62,20 @@ class BrakingPostLoadPipelineV398Test {
     fun lapCacheKeySeparatesCalibrationProvenance() {
         val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
         val samples = points(180.0)
+        val calibration = BrakeCalibration.fallback()
+        val firstScope = CalibrationScopeKeyV398("driver|x", "session", "stint", "coast")
+        val secondScope = CalibrationScopeKeyV398("driver", "x|session", "stint", "coast")
         val firstCalibration = CachedCalibrationEntryV398(
-            "same-calibration-id", "coast-a", "provenance-a", BrakeCalibration.fallback()
+            calibrationId = firstScope.deterministicId(),
+            coastInputsDigest = "coast",
+            provenanceDigest = calibrationProvenanceDigestV398(firstScope, calibration, emptySet()),
+            scope = firstScope,
+            calibration = calibration
         )
-        val secondCalibration = firstCalibration.copy(provenanceDigest = "provenance-b")
+        val secondCalibration = firstCalibration.copy(
+            scope = secondScope,
+            provenanceDigest = calibrationProvenanceDigestV398(secondScope, calibration, emptySet())
+        )
 
         val first = pipeline.estimateLap(LapTelemetryInputV398("4", "s1", "lap1", samples), firstCalibration)
         val second = pipeline.estimateLap(LapTelemetryInputV398("4", "s1", "lap1", samples), secondCalibration)
@@ -91,8 +101,14 @@ class BrakingPostLoadPipelineV398Test {
     @Test
     fun cachedLapOutputIsReturnedOnRepeatedRequest() {
         val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
+        val scope = CalibrationScopeKeyV398("4", "session", "SESSION_ALL", "coast-digest")
+        val brakeCalibration = BrakeCalibration.fallback()
         val calibration = CachedCalibrationEntryV398(
-            "cal-id", "coast-digest", "provenance", BrakeCalibration.fallback()
+            calibrationId = scope.deterministicId(),
+            coastInputsDigest = "coast-digest",
+            provenanceDigest = calibrationProvenanceDigestV398(scope, brakeCalibration, emptySet()),
+            scope = scope,
+            calibration = brakeCalibration
         )
         val input = LapTelemetryInputV398("4", "session", "lap-2", points(180.0))
 
