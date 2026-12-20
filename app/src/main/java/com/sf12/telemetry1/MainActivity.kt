@@ -69,7 +69,7 @@ import com.sf12.telemetry1.data.F1Session
 import com.sf12.telemetry1.data.Meeting
 import com.sf12.telemetry1.data.CircuitInfo
 import com.sf12.telemetry1.data.SessionSectorTime
-import com.sf12.telemetry1.data.OpenF1Repository
+import com.sf12.telemetry1.data.TelemetryRepository
 import com.sf12.telemetry1.data.TelemetryPoint
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -126,7 +126,7 @@ private enum class TelemetryMetric(
 
 @Composable
 private fun Telemetry1App() {
-    val repository = remember { OpenF1Repository() }
+    val repository = remember { TelemetryRepository() }
     var selectedYear by remember { mutableIntStateOf(2025) }
 
     var meetings by remember { mutableStateOf(emptyList<Meeting>()) }
@@ -172,7 +172,7 @@ private fun Telemetry1App() {
         telemetry = emptyList()
         try {
             meetings = repository.getMeetings(selectedYear)
-            selectedMeeting = meetings.lastOrNull()
+            selectedMeeting = meetings.firstOrNull { it.name == "Australian Grand Prix" } ?: meetings.firstOrNull()
             if (meetings.isEmpty()) error = "No meetings were returned for $selectedYear."
         } catch (exception: Exception) {
             error = exception.message ?: "Could not load the season."
@@ -522,7 +522,7 @@ private fun Telemetry1App() {
                     letterSpacing = 1.2.sp
                 )
                 Text(
-                    "Independent, unofficial app. Historical telemetry availability currently starts in 2023.",
+                    "Independent, unofficial app. Historical telemetry archive covers 2018 onward; published sessions are available after processing.",
                     color = TextMuted,
                     fontSize = 11.sp
                 )
@@ -563,8 +563,8 @@ private fun Telemetry1App() {
                         Text("✕", color = TextPrimary, modifier = Modifier.clickable { drawerOpen = false }.padding(6.dp))
                     }
                 }
-                item { ChoiceField("Season", selectedYear.toString(), (2023..2026).toList().reversed(), { it.toString() }) { selectedYear = it } }
-                item { ChoiceField("Grand Prix", selectedMeeting?.let { "${it.name} · ${it.location}" } ?: "Loading…", meetings, { "${it.name} · ${it.location}" }) { selectedMeeting = it } }
+                item { ChoiceField("Season", selectedYear.toString(), (2018..2026).toList().reversed(), { it.toString() }) { selectedYear = it } }
+                item { ChoiceField("Grand Prix", selectedMeeting?.name ?: "Loading…", meetings, { it.name }) { selectedMeeting = it } }
                 item { ChoiceField("Session", selectedSession?.name ?: "Select session", sessions, { it.name }) { selectedSession = it } }
                 item { ChoiceField("Driver", selectedDriver?.let { "${it.acronym} · ${it.teamName}" } ?: "Select driver", drivers, { "${it.acronym} · ${it.teamName}" }) { selectedDriver = it; drawerOpen = false } }
                 item { ChoiceField("Lap", selectedLap?.let { formatLap(it) } ?: "Select lap", laps, { formatLap(it) }) { selectedLap = it; drawerOpen = false } }
