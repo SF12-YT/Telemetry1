@@ -291,9 +291,10 @@ class Telemetry1BrakingEstimator(
         // the driver reapplies throttle rather than subtracting full engine
         // braking during powered acceleration.
         val liftOffFraction = (1.0 - point.throttle.coerceIn(0.0, 100.0) / 100.0)
+        val speedSquaredFeature = (speedMs / 90.0) * (speedMs / 90.0)
         val aeroAndRolling = calibration.c0 +
             calibration.c2 * speedMs * speedMs +
-            calibration.drsCoefficientG * drsFeature
+            calibration.drsCoefficientG * speedSquaredFeature * drsFeature
         val drivetrain = (
             calibration.rpmCoefficientG * rpmFeature +
                 calibration.gearCoefficientG * gearFeature
@@ -304,7 +305,8 @@ class Telemetry1BrakingEstimator(
 
     /**
      * Features are scaled to keep the small robust regression well conditioned:
-     * [intercept, (speed / 90 m/s)^2, normalised RPM, normalised gear, DRS open].
+     * [intercept, (speed / 90 m/s)^2, normalised RPM, normalised gear,
+     * DRS-open (speed / 90 m/s)^2].
      */
     private fun featureVector(point: TelemetryPoint): DoubleArray {
         val speedMs = point.speed.coerceAtLeast(0.0) / 3.6
@@ -323,7 +325,7 @@ class Telemetry1BrakingEstimator(
             (speedMs / 90.0) * (speedMs / 90.0),
             rpmFeature,
             gearFeature,
-            if (isDrsOpen(point.drs)) 1.0 else 0.0
+            ((speedMs / 90.0) * (speedMs / 90.0)) * if (isDrsOpen(point.drs)) 1.0 else 0.0
         )
     }
 
