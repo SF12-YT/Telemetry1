@@ -29,6 +29,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -58,6 +59,7 @@ import com.sf12.telemetry1.data.OpenF1Repository
 import com.sf12.telemetry1.data.TelemetryPoint
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private val AppBackground = Color(0xFF090B0F)
 private val Panel = Color(0xFF141820)
@@ -113,6 +115,9 @@ private fun Telemetry1App() {
     var selectedLap by remember { mutableStateOf<F1Lap?>(null) }
     var telemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
     var selectedMetric by remember { mutableStateOf(TelemetryMetric.SPEED) }
+    var playbackIndex by remember { mutableIntStateOf(0) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableStateOf(1.0f) }
 
     var loading by remember { mutableStateOf(false) }
     var loadingLabel by remember { mutableStateOf("Loading season…") }
@@ -205,6 +210,24 @@ private fun Telemetry1App() {
         } finally {
             loading = false
         }
+    }
+
+    LaunchedEffect(telemetry) {
+        playbackIndex = 0
+        isPlaying = false
+    }
+
+    LaunchedEffect(isPlaying, telemetry, playbackIndex, playbackSpeed) {
+        if (!isPlaying || telemetry.size < 2) return@LaunchedEffect
+        if (playbackIndex >= telemetry.lastIndex) {
+            isPlaying = false
+            return@LaunchedEffect
+        }
+        val current = telemetry[playbackIndex].date
+        val next = telemetry[playbackIndex + 1].date
+        val recordedInterval = (next.toEpochMilli() - current.toEpochMilli()).coerceIn(20L, 500L)
+        delay((recordedInterval / playbackSpeed).toLong().coerceAtLeast(16L))
+        playbackIndex = (playbackIndex + 1).coerceAtMost(telemetry.lastIndex)
     }
 
     LaunchedEffect(selectedSession?.key, selectedDriver?.number, selectedLap?.number) {
@@ -340,6 +363,22 @@ private fun Telemetry1App() {
                 }
 
                 item {
+                    PlaybackPanel(
+                        points = telemetry,
+                        index = playbackIndex,
+                        playing = isPlaying,
+                        speed = playbackSpeed,
+                        onIndexChange = { playbackIndex = it; isPlaying = false },
+                        onPlayPause = {
+                            if (playbackIndex >= telemetry.lastIndex) playbackIndex = 0
+                            isPlaying = !isPlaying
+                        },
+                        onRestart = { playbackIndex = 0; isPlaying = false },
+                        onSpeedChange = { playbackSpeed = it }
+                    )
+                }
+
+                item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -356,12 +395,12 @@ private fun Telemetry1App() {
                                 )
                             }
                         }
-                        MetricChart(points = telemetry, metric = selectedMetric)
+                        MetricChart(points = telemetry, metric = selectedMetric, playheadIndex = playbackIndex)
                     }
                 }
 
                 item {
-                    TelemetryReadout(points = telemetry)
+                    TelemetryReadout(points = telemetry, currentPoint = telemetry.getOrNull(playbackIndex))
                 }
             }
 
@@ -588,7 +627,7 @@ private fun StatTile(label: String, value: String, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun MetricChart(points: List<TelemetryPoint>, metric: TelemetryMetric) {
+private fun MetricChart(points: List<TelemetryPoint>, metric: TelemetryMetric, playheadIndex: Int) {
     val values = points.map { point ->
         when (metric) {
             TelemetryMetric.SPEED -> point.speed
@@ -650,6 +689,12 @@ private fun MetricChart(points: List<TelemetryPoint>, metric: TelemetryMetric) {
                         color = metric.colour,
                         style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                     )
+                    val cursorIndex = playheadIndex.coerceIn(0, values.lastIndex)
+                    val cursorX = chartWidth * cursorIndex / (values.size - 1).toFloat()
+                    val cursorValue = values[cursorIndex]
+                    val cursorY = chartHeight - (((cursorValue - minimum) / span).toFloat().coerceIn(0f, 1f)) * (chartHeight - 8.dp.toPx()) - 4.dp.toPx()
+                    drawLine(color = Color.White.copy(alpha = 0.75f), start = androidx.compose.ui.geometry.Offset(cursorX, 0f), end = androidx.compose.ui.geometry.Offset(cursorX, chartHeight), strokeWidth = 1.dp.toPx())
+                    drawCircle(color = Color.White, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(cursorX, cursorY))
                 }
             }
             Row(
@@ -666,7 +711,52 @@ private fun MetricChart(points: List<TelemetryPoint>, metric: TelemetryMetric) {
 }
 
 @Composable
-private fun TelemetryReadout(points: List<TelemetryPoint>) {
+private fun PlaybackPanel(
+    points: List<TelemetryPoint>,
+    index: Int,
+    playing: Boolean,
+    speed: Float,
+    onIndexChange: (Int) -> Unit,
+    onPlayPause: () -> Unit,
+    onRestart: () -> Unit,
+    onSpeedChange: (Float) -> Unit
+) {
+    val current = points.getOrNull(index) ?: return
+    val elapsed = (current.date.toEpochMilli() - points.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
+    val total = (points.last().date.toEpochMilli() - points.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
+    val speedOptions = listOf(0.5f, 1.0f, 2.0f, 4.0f)
+    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("LAP PLAYBACK", color = RacingRed, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp)
+                    Text("Synchronised telemetry timeline", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Text("${index + 1} / ${points.size}", color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Slider(value = index.toFloat(), onValueChange = { onIndexChange(it.roundToInt().coerceIn(0, points.lastIndex)) }, valueRange = 0f..points.lastIndex.toFloat(), modifier = Modifier.fillMaxWidth())
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(String.format(Locale.US, "%.2f s", elapsed), color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(String.format(Locale.US, "%.2f s", total), color = TextMuted, fontSize = 11.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = onRestart, modifier = Modifier.weight(0.8f), shape = RoundedCornerShape(10.dp)) { Text("↺", fontSize = 18.sp) }
+                androidx.compose.material3.Button(onClick = onPlayPause, modifier = Modifier.weight(1.5f), colors = ButtonDefaults.buttonColors(containerColor = RacingRed, contentColor = Color.White), shape = RoundedCornerShape(10.dp)) {
+                    Text(if (playing) "PAUSE" else "PLAY", fontWeight = FontWeight.Bold)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("SPEED", color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                speedOptions.forEach { option ->
+                    FilterChip(selected = speed == option, onClick = { onSpeedChange(option) }, label = { Text("${option}x", fontSize = 10.sp) }, colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF4A2027), selectedLabelColor = Color.White, labelColor = TextMuted))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelemetryReadout(points: List<TelemetryPoint>, currentPoint: TelemetryPoint?) {
     val brakePercent = if (points.isEmpty()) 0 else (points.count { it.brake } * 100 / points.size)
     val fullThrottlePercent = if (points.isEmpty()) 0 else (points.count { it.throttle >= 98.0 } * 100 / points.size)
     val gears = points.map { it.gear }.filter { it in 1..8 }
@@ -682,7 +772,19 @@ private fun TelemetryReadout(points: List<TelemetryPoint>) {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            SectionHeading("LAP READOUT", "Sampled driver inputs and car state")
+            SectionHeading("LAP READOUT", "Lap-wide statistics and live playback values")
+            if (currentPoint != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatTile("SPEED", "${currentPoint.speed.roundToInt()} km/h", Modifier.weight(1f))
+                    StatTile("THROTTLE", "${currentPoint.throttle.roundToInt()}%", Modifier.weight(1f))
+                    StatTile("GEAR", if (currentPoint.gear > 0) "${currentPoint.gear}" else "—", Modifier.weight(1f))
+                    StatTile("RPM", compactNumber(currentPoint.rpm), Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatTile("BRAKE", if (currentPoint.brake) "ON" else "OFF", Modifier.weight(1f))
+                    StatTile("DRS", if (currentPoint.drs in listOf(10, 12, 14)) "ACTIVE" else "—", Modifier.weight(1f))
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatTile("BRAKE SAMPLES", "$brakePercent%", Modifier.weight(1f))
                 StatTile("FULL THROTTLE", "$fullThrottlePercent%", Modifier.weight(1f))
