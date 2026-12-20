@@ -1,6 +1,10 @@
 package com.sf12.telemetry1
 
 import android.os.Bundle
+import android.graphics.Paint as NativePaint
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
@@ -56,6 +60,8 @@ import com.sf12.telemetry1.data.F1Driver
 import com.sf12.telemetry1.data.F1Lap
 import com.sf12.telemetry1.data.F1Session
 import com.sf12.telemetry1.data.Meeting
+import com.sf12.telemetry1.data.CircuitInfo
+import com.sf12.telemetry1.data.SessionSectorTime
 import com.sf12.telemetry1.data.OpenF1Repository
 import com.sf12.telemetry1.data.TelemetryPoint
 import java.util.Locale
@@ -125,6 +131,11 @@ private fun Telemetry1App() {
     var playbackSpeed by remember { mutableStateOf(1.0f) }
     var autoplayNextLap by remember { mutableStateOf(false) }
     var advancePlaybackOnLoad by remember { mutableStateOf(false) }
+    var prefetchedLapNumber by remember { mutableIntStateOf(-1) }
+    var prefetchedTelemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
+    var circuitInfo by remember { mutableStateOf<CircuitInfo?>(null) }
+    var sessionSectorTimes by remember { mutableStateOf(emptyList<SessionSectorTime>()) }
+    var drawerOpen by remember { mutableStateOf(false) }
 
     var loading by remember { mutableStateOf(false) }
     var loadingLabel by remember { mutableStateOf("Loading season…") }
@@ -155,6 +166,7 @@ private fun Telemetry1App() {
     }
 
     LaunchedEffect(selectedMeeting?.key) {
+        circuitInfo = selectedMeeting?.let { repository.getCircuitInfo(it.circuitInfoUrl) }
         val meeting = selectedMeeting ?: return@LaunchedEffect
         loading = true
         loadingLabel = "Loading sessions…"
@@ -179,6 +191,8 @@ private fun Telemetry1App() {
     }
 
     LaunchedEffect(selectedSession?.key) {
+        sessionSectorTimes = emptyList()
+        selectedSession?.key?.let { key -> try { sessionSectorTimes = repository.getSessionSectorTimes(key) } catch (_: Exception) { } }
         val session = selectedSession ?: return@LaunchedEffect
         loading = true
         loadingLabel = "Loading driver list…"
@@ -217,6 +231,23 @@ private fun Telemetry1App() {
         } finally {
             loading = false
         }
+    }
+
+    LaunchedEffect(autoplayNextLap, selectedSession?.key, selectedDriver?.number, selectedLap?.number) {
+        prefetchedLapNumber = -1
+        prefetchedTelemetry = emptyList()
+        if (!autoplayNextLap) return@LaunchedEffect
+        val session = selectedSession ?: return@LaunchedEffect
+        val driver = selectedDriver ?: return@LaunchedEffect
+        val currentLap = selectedLap ?: return@LaunchedEffect
+        val nextLap = laps.firstOrNull { it.number > currentLap.number } ?: return@LaunchedEffect
+        try {
+            val prepared = repository.getTelemetry(session.key, driver.number, nextLap)
+            if (selectedLap?.number == currentLap.number && autoplayNextLap) {
+                prefetchedTelemetry = prepared
+                prefetchedLapNumber = nextLap.number
+            }
+        } catch (_: Exception) { }
     }
 
     LaunchedEffect(telemetry) {
@@ -272,10 +303,13 @@ private fun Telemetry1App() {
             if (elapsed >= totalDuration) {
                 val currentLapNumber = selectedLap?.number ?: Int.MAX_VALUE
                 val nextLap = if (autoplayNextLap) laps.firstOrNull { it.number > currentLapNumber } else null
-                if (nextLap != null) {
+                if (nextLap != null && prefetchedLapNumber == nextLap.number && prefetchedTelemetry.isNotEmpty()) {
                     advancePlaybackOnLoad = true
                     isPlaying = false
                     selectedLap = nextLap
+                    telemetry = prefetchedTelemetry
+                    prefetchedTelemetry = emptyList()
+                    prefetchedLapNumber = -1
                 } else {
                     isPlaying = false
                     playbackPosition = offsets.lastIndex.toFloat()
@@ -293,9 +327,9 @@ private fun Telemetry1App() {
         loading = true
         loadingLabel = "Loading lap telemetry…"
         error = null
-        telemetry = emptyList()
+        telemetry = if (prefetchedLapNumber == lap.number) prefetchedTelemetry else emptyList()
         try {
-            telemetry = repository.getTelemetry(session.key, driver.number, lap)
+            if (telemetry.isEmpty()) telemetry = repository.getTelemetry(session.key, driver.number, lap)
             if (telemetry.isEmpty()) {
                 error = "No car telemetry samples were returned for this lap."
             }
