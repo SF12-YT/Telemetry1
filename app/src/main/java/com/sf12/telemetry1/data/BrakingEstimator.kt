@@ -118,6 +118,119 @@ class Telemetry1BrakingEstimator(
         )
     }
 
+    /**
+     * RTS-calibrated variant used by the V3.9.8 post-load pipeline.
+     * Longitudinal acceleration is derived from speed observations only;
+     * archive acc_x is deliberately excluded because it is not independent.
+     */
+    fun fitSessionCoastdownRts(sessionLaps: List<List<TelemetryPoint>>): BrakeCalibration {
+        val features = ArrayList<DoubleArray>()
+        val decelerations = ArrayList<Double>()
+        var contributingLaps = 0
+
+        sessionLaps.forEach { lap ->
+            if (lap.size < 3) return@forEach
+            var contributed = false
+            for ((start, endExclusive) in splitOnDiscontinuitiesV398(lap, 2.0)) {
+                val segment = lap.subList(start, endExclusive)
+                if (segment.size < 3) continue
+                val smoothed = try {
+                    RtsSpeedSmootherV398().smooth(segment)
+                } catch (_: BrakingNumericalExceptionV398) {
+                    continue
+                }
+                segment.forEachIndexed { index, point ->
+                    val speedMs = point.speed.coerceAtLeast(0.0) / 3.6
+                    val lateralG = point.accelerationY?.let { abs(it / GRAVITY) }
+                    val stableGear = hasStableGear(segment, index)
+                    val decel = -smoothed[index].accelerationMps2 / GRAVITY
+                    val liftOffSample = !point.brake &&
+                        point.throttle <= 3.0 &&
+                        point.rpm > 1_000 &&
+                        point.gear in 1..8 &&
+                        stableGear &&
+                        (lateralG == null || lateralG <= 2.5) &&
+                        speedMs >= 5.0 &&
+                        decel.isFinite() &&
+                        decel > 0.02 &&
+                        decel < 2.2
+
+                    if (liftOffSample) {
+                        features += featureVector(point)
+                        decelerations += decel
+                        contributed = true
+                    }
+                }
+            }
+            if (contributed) contributingLaps++
+        }
+
+        if (features.size < minimumCoastSamples) return BrakeCalibration.fallback()
+        val speedValues = features.map { sqrt(it[1]) * 90.0 }
+        val speedSpan = (speedValues.maxOrNull() ?: 0.0) - (speedValues.minOrNull() ?: 0.0)
+        if (speedSpan < 15.0) return BrakeCalibration.fallback()
+
+        val coefficients = fitLowerQuantile(features, decelerations)
+            ?: return BrakeCalibration.fallback()
+        return BrakeCalibration(
+            c0 = coefficients[0],
+            c2 = coefficients[1] / SPEED_SCALE_SQUARED,
+            rpmCoefficientG = coefficients[2],
+            gearCoefficientG = coefficients[3],
+            drsCoefficientG = coefficients[4],
+            coastSampleCount = features.size,
+            contributingLapCount = contributingLaps,
+            isCalibrated = true
+        )
+    }
+
+    /**
+     * Offline speed-only RTS estimate. Its acceleration uncertainty is
+     * propagated into brakingContributionUncertaintyG; this remains a
+     * deceleration-derived proxy, not measured hydraulic pedal percentage.
+     */
+    fun estimateLapRts(
+        points: List<TelemetryPoint>,
+        calibration: BrakeCalibration
+    ): List<TelemetryPoint> {
+        if (points.isEmpty()) return points
+        val smoothed = RtsSpeedSmootherV398().smooth(points)
+
+        return points.mapIndexed { index, point ->
+            val observedDeceleration = -smoothed[index].accelerationMps2 / GRAVITY
+            val passiveBaseline = predictLiftOffBaseline(point, calibration)
+            val residual = max(0.0, observedDeceleration - passiveBaseline)
+            val retainedResidual = if (!point.brake && residual < 0.05) 0.0 else residual
+
+            val speedMs = point.speed.coerceAtLeast(0.0) / 3.6
+            val totalGripEnvelope = max(0.5, gripBaseG + aeroGripK * speedMs * speedMs)
+            val lateralG = point.accelerationY?.let { abs(it / GRAVITY) } ?: 0.0
+            val lateralDemand = lateralG.coerceIn(0.0, totalGripEnvelope * 0.95)
+            val availableLongitudinalGrip = sqrt(
+                max(0.25, totalGripEnvelope * totalGripEnvelope - lateralDemand * lateralDemand)
+            )
+            val utilisation = (retainedResidual / availableLongitudinalGrip * 100.0)
+                .coerceIn(0.0, 100.0)
+            val uncertaintyG = sqrt(max(1e-12, smoothed[index].accelerationVariance)) / GRAVITY
+
+            var confidence = if (calibration.isCalibrated) 52.0 else 30.0
+            if (point.rpm > 1_000) confidence += 7.0
+            if (point.gear in 1..8) confidence += 7.0
+            if (point.throttle.isFinite()) confidence += 7.0
+            if (point.accelerationY?.isFinite() == true) confidence += 8.0
+            if (point.brake) confidence += 5.0
+            if (point.drs >= 0) confidence += 4.0
+            confidence -= (uncertaintyG * 30.0).coerceIn(0.0, 45.0)
+
+            point.copy(
+                residualDecelerationG = retainedResidual,
+                brakingUtilisationPct = utilisation,
+                brakingConfidencePct = confidence.coerceIn(0.0, 100.0),
+                brakingContributionUncertaintyG = uncertaintyG
+            )
+        }
+    }
+
     fun estimateLap(
         points: List<TelemetryPoint>,
         calibration: BrakeCalibration
