@@ -106,6 +106,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class SectorBenchmarks(
+    val personalBest: List<Double?> = listOf(null, null, null),
+    val sessionBest: List<Double?> = listOf(null, null, null),
+    val driverBest: Map<Int, List<Double?>> = emptyMap()
+)
+
 private enum class TelemetryMetric(
     val label: String,
     val unit: String,
@@ -142,6 +148,7 @@ private fun Telemetry1App() {
     var prefetchedTelemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
     var circuitInfo by remember { mutableStateOf<CircuitInfo?>(null) }
     var sessionSectorTimes by remember { mutableStateOf(emptyList<SessionSectorTime>()) }
+    var sectorBenchmarks by remember { mutableStateOf(SectorBenchmarks()) }
     var drawerOpen by remember { mutableStateOf(false) }
 
     var loading by remember { mutableStateOf(false) }
@@ -194,6 +201,27 @@ private fun Telemetry1App() {
             error = exception.message ?: "Could not load sessions."
         } finally {
             loading = false
+        }
+    }
+
+    LaunchedEffect(selectedSession?.key, selectedDriver?.number, sessionSectorTimes) {
+        val driverNumber = selectedDriver?.number ?: -1
+        sectorBenchmarks = withContext(Dispatchers.Default) {
+            val perDriver = sessionSectorTimes.groupBy { it.driverNumber }.mapValues { (_, rows) ->
+                (0..2).map { sector ->
+                    rows.mapNotNull { row ->
+                        when (sector) { 0 -> row.sector1; 1 -> row.sector2; else -> row.sector3 }
+                    }.minOrNull()
+                }
+            }
+            val sessionBest = (0..2).map { sector ->
+                perDriver.values.mapNotNull { it.getOrNull(sector) }.minOrNull()
+            }
+            SectorBenchmarks(
+                personalBest = perDriver[driverNumber] ?: listOf(null, null, null),
+                sessionBest = sessionBest,
+                driverBest = perDriver
+            )
         }
     }
 
@@ -492,8 +520,7 @@ private fun Telemetry1App() {
                 position = playbackPosition,
                 driver = selectedDriver,
                 lap = selectedLap,
-                sectorTimes = sessionSectorTimes,
-                driverNumber = selectedDriver?.number ?: -1,
+                benchmarks = sectorBenchmarks,
                 elapsedSeconds = run {
                     val p = playbackPosition.coerceIn(0f, telemetry.lastIndex.toFloat())
                     val lo = p.toInt()
@@ -992,8 +1019,7 @@ private fun BottomTelemetryDock(
     position: Float,
     driver: F1Driver?,
     lap: F1Lap?,
-    sectorTimes: List<SessionSectorTime>,
-    driverNumber: Int,
+    benchmarks: SectorBenchmarks,
     elapsedSeconds: Double,
     modifier: Modifier = Modifier
 ) {
@@ -1012,16 +1038,8 @@ private fun BottomTelemetryDock(
     val drs = if (fraction < 0.5f) a.drs else b.drs
     val drsActive = drs in listOf(10, 12, 14)
     val sectorValues = listOf(lap?.sector1, lap?.sector2, lap?.sector3)
-    val personalBest = (1..3).map { sector ->
-        sectorTimes.filter { it.driverNumber == driverNumber }.mapNotNull { row ->
-            when (sector) { 1 -> row.sector1; 2 -> row.sector2; else -> row.sector3 }
-        }.minOrNull()
-    }
-    val sessionBest = (1..3).map { sector ->
-        sectorTimes.mapNotNull { row ->
-            when (sector) { 1 -> row.sector1; 2 -> row.sector2; else -> row.sector3 }
-        }.minOrNull()
-    }
+    val personalBest = benchmarks.personalBest
+    val sessionBest = benchmarks.sessionBest
     val sector1 = lap?.sector1 ?: 0.0
     val sector2 = lap?.sector2 ?: 0.0
     val sector3 = lap?.sector3 ?: 0.0
