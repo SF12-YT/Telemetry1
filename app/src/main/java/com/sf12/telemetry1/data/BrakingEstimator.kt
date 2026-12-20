@@ -2,10 +2,14 @@ package com.sf12.telemetry1.data
 
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.sqrt
 
 data class BrakeCalibration(
     val c0: Double,
     val c2: Double,
+    val rpmCoefficientG: Double,
+    val gearCoefficientG: Double,
+    val drsCoefficientG: Double,
     val coastSampleCount: Int,
     val contributingLapCount: Int,
     val isCalibrated: Boolean
@@ -14,6 +18,9 @@ data class BrakeCalibration(
         fun fallback() = BrakeCalibration(
             c0 = 0.08,
             c2 = 0.00014,
+            rpmCoefficientG = 0.0,
+            gearCoefficientG = 0.0,
+            drsCoefficientG = 0.0,
             coastSampleCount = 0,
             contributingLapCount = 0,
             isCalibrated = false
@@ -22,16 +29,23 @@ data class BrakeCalibration(
 }
 
 /**
- * Derives residual longitudinal deceleration and a braking-utilisation proxy.
- * Neither output is measured hydraulic pressure or pedal travel.
+ * Multi-signal reconstruction of non-braking deceleration and braking utilisation.
  *
- * Residual deceleration can include engine braking, MGU-K regeneration and
- * hydraulic braking. Utilisation divides that residual by an assumed
- * speed-dependent grip envelope; it is not actual pedal percentage.
+ * TracingInsights acc_x is already a smoothed derivative of speed, not an
+ * independent IMU measurement. It is blended with a fresh speed-derived slope
+ * to reduce quantisation/noise sensitivity without pretending the two are
+ * independent sensors. acc_y is derived from track curvature and is used to
+ * account for combined lateral/longitudinal grip demand.
+ *
+ * The lift-off model is fitted from brake-off, near-zero-throttle samples and
+ * uses speed, RPM, gear and DRS. Its residual can still contain MGU-K
+ * harvesting, imperfect engine-braking modelling and hydraulic braking.
+ * "Braking utilisation" is therefore an experimental proxy, not measured
+ * pedal travel or hydraulic pressure.
  */
 class Telemetry1BrakingEstimator(
     private val quantile: Double = 0.15,
-    private val minimumCoastSamples: Int = 25,
+    private val minimumCoastSamples: Int = 30,
     private val maximumDerivativeGapSeconds: Double = 1.25,
     private val gripBaseG: Double = 1.85,
     private val aeroGripK: Double = 0.00040
@@ -45,44 +59,60 @@ class Telemetry1BrakingEstimator(
     }
 
     fun fitSessionCoastdown(sessionLaps: List<List<TelemetryPoint>>): BrakeCalibration {
-        val speeds = ArrayList<Double>()
+        val features = ArrayList<DoubleArray>()
         val decelerations = ArrayList<Double>()
         var contributingLaps = 0
 
         sessionLaps.forEach { lap ->
             if (lap.size < 3) return@forEach
-            val decel = computeDecelerationG(lap)
+            val dynamics = computeDynamics(lap)
             var contributed = false
 
             lap.forEachIndexed { index, point ->
                 val speedMs = point.speed.coerceAtLeast(0.0) / 3.6
-                val value = decel[index]
-                val coastSample = !point.brake &&
-                    point.throttle <= 3.0 &&
-                    speedMs >= 5.0 &&
-                    value > 0.05 &&
-                    value < 2.2
+                val lateralG = point.accelerationY?.let { abs(it / GRAVITY) }
+                val stableGear = hasStableGear(lap, index)
+                val decel = dynamics.observedDecelerationG[index]
 
-                if (coastSample) {
-                    speeds += speedMs
-                    decelerations += value
+                // Lift-off samples form the non-hydraulic baseline. Exclude
+                // gear changes and strong cornering so curvature transients
+                // do not contaminate the coastdown fit.
+                val liftOffSample = !point.brake &&
+                    point.throttle <= 3.0 &&
+                    point.rpm > 1_000 &&
+                    point.gear in 1..8 &&
+                    stableGear &&
+                    (lateralG == null || lateralG <= 2.5) &&
+                    speedMs >= 5.0 &&
+                    decel.isFinite() &&
+                    decel > 0.02 &&
+                    decel < 2.2
+
+                if (liftOffSample) {
+                    features += featureVector(point)
+                    decelerations += decel
                     contributed = true
                 }
             }
             if (contributed) contributingLaps++
         }
 
-        if (speeds.size < minimumCoastSamples) return BrakeCalibration.fallback()
-        val speedSpan = (speeds.maxOrNull() ?: 0.0) - (speeds.minOrNull() ?: 0.0)
-        // c0 and c2 cannot be separated reliably when coast samples cover
-        // only a narrow speed band. Prefer an explicit fallback to false precision.
-        if (speedSpan < 10.0) return BrakeCalibration.fallback()
+        if (features.size < minimumCoastSamples) return BrakeCalibration.fallback()
 
-        val fitted = fitLowerQuantile(speeds, decelerations) ?: return BrakeCalibration.fallback()
+        val speedValues = features.map { sqrt(it[1]) * 90.0 }
+        val speedSpan = (speedValues.maxOrNull() ?: 0.0) - (speedValues.minOrNull() ?: 0.0)
+        if (speedSpan < 15.0) return BrakeCalibration.fallback()
+
+        val coefficients = fitLowerQuantile(features, decelerations)
+            ?: return BrakeCalibration.fallback()
+
         return BrakeCalibration(
-            c0 = fitted.first,
-            c2 = fitted.second,
-            coastSampleCount = speeds.size,
+            c0 = coefficients[0],
+            c2 = coefficients[1] / SPEED_SCALE_SQUARED,
+            rpmCoefficientG = coefficients[2],
+            gearCoefficientG = coefficients[3],
+            drsCoefficientG = coefficients[4],
+            coastSampleCount = features.size,
             contributingLapCount = contributingLaps,
             isCalibrated = true
         )
@@ -93,44 +123,142 @@ class Telemetry1BrakingEstimator(
         calibration: BrakeCalibration
     ): List<TelemetryPoint> {
         if (points.isEmpty()) return points
-        val deceleration = computeDecelerationG(points)
+        val dynamics = computeDynamics(points)
 
         return points.mapIndexed { index, point ->
-            val speedMs = point.speed.coerceAtLeast(0.0) / 3.6
-            val passiveBaseline = calibration.c0 + calibration.c2 * speedMs * speedMs
-            val residual = max(0.0, deceleration[index] - passiveBaseline)
-            // A small noise floor applies only when the raw switch is off.
-            // Larger off-switch residuals (e.g. harvesting) are retained.
+            val observedDeceleration = dynamics.observedDecelerationG[index].takeIf { it.isFinite() } ?: 0.0
+            val passiveBaseline = predictLiftOffBaseline(point, calibration)
+            val residual = max(0.0, observedDeceleration - passiveBaseline)
+
+            // Keep meaningful off-switch deceleration: it can begin before the
+            // binary brake channel changes and can also include energy recovery.
             val retainedResidual = if (!point.brake && residual < 0.05) 0.0 else residual
-            val gripEnvelope = max(0.1, gripBaseG + aeroGripK * speedMs * speedMs)
-            val utilisation = (retainedResidual / gripEnvelope * 100.0).coerceIn(0.0, 100.0)
+
+            val speedMs = point.speed.coerceAtLeast(0.0) / 3.6
+            val totalGripEnvelope = max(0.5, gripBaseG + aeroGripK * speedMs * speedMs)
+            val lateralG = point.accelerationY?.let { abs(it / GRAVITY) } ?: 0.0
+            val lateralDemand = lateralG.coerceIn(0.0, totalGripEnvelope * 0.95)
+            val availableLongitudinalGrip = sqrt(
+                max(0.25, totalGripEnvelope * totalGripEnvelope - lateralDemand * lateralDemand)
+            )
+            val utilisation = (retainedResidual / availableLongitudinalGrip * 100.0)
+                .coerceIn(0.0, 100.0)
+
+            val confidence = calculateConfidence(
+                point = point,
+                dynamics = dynamics,
+                index = index,
+                calibrated = calibration.isCalibrated
+            )
 
             point.copy(
                 residualDecelerationG = retainedResidual,
-                brakingUtilisationPct = utilisation
+                brakingUtilisationPct = utilisation,
+                brakingConfidencePct = confidence
             )
         }
     }
 
+    private fun predictLiftOffBaseline(point: TelemetryPoint, calibration: BrakeCalibration): Double {
+        val speedMs = point.speed.coerceAtLeast(0.0) / 3.6
+        val rpmFeature = if (point.rpm > 0) {
+            (point.rpm / 12_000.0 - 0.75).coerceIn(-0.75, 0.75)
+        } else {
+            0.0
+        }
+        val gearFeature = if (point.gear in 1..8) {
+            ((point.gear - 5.0) / 3.0).coerceIn(-1.33, 1.0)
+        } else {
+            0.0
+        }
+        val drsFeature = if (isDrsOpen(point.drs)) 1.0 else 0.0
+
+        return (
+            calibration.c0 +
+                calibration.c2 * speedMs * speedMs +
+                calibration.rpmCoefficientG * rpmFeature +
+                calibration.gearCoefficientG * gearFeature +
+                calibration.drsCoefficientG * drsFeature
+            ).coerceIn(0.0, 2.5)
+    }
+
     /**
-     * Adjacent-sample finite differences preserve native sampling detail.
-     * Each raw slope spans one sample interval; neighbouring slopes are
-     * averaged at the sample. No long, fixed-width smoother is applied.
+     * Features are scaled to keep the small robust regression well conditioned:
+     * [intercept, (speed / 90 m/s)^2, normalised RPM, normalised gear, DRS open].
      */
-    private fun computeDecelerationG(points: List<TelemetryPoint>): DoubleArray {
+    private fun featureVector(point: TelemetryPoint): DoubleArray {
+        val speedMs = point.speed.coerceAtLeast(0.0) / 3.6
+        val rpmFeature = if (point.rpm > 0) {
+            (point.rpm / 12_000.0 - 0.75).coerceIn(-0.75, 0.75)
+        } else {
+            0.0
+        }
+        val gearFeature = if (point.gear in 1..8) {
+            ((point.gear - 5.0) / 3.0).coerceIn(-1.33, 1.0)
+        } else {
+            0.0
+        }
+        return doubleArrayOf(
+            1.0,
+            (speedMs / 90.0) * (speedMs / 90.0),
+            rpmFeature,
+            gearFeature,
+            if (isDrsOpen(point.drs)) 1.0 else 0.0
+        )
+    }
+
+    private fun computeDynamics(points: List<TelemetryPoint>): Dynamics {
+        val speedDeceleration = computeSpeedDecelerationG(points)
+        val observed = DoubleArray(points.size)
+        val accelerationFromArchive = DoubleArray(points.size) { Double.NaN }
+        val confidenceAgreement = DoubleArray(points.size) { 0.75 }
+
+        points.forEachIndexed { index, point ->
+            val archiveLongitudinal = point.accelerationX
+                ?.let { -it / GRAVITY }
+                ?.takeIf { it.isFinite() && abs(it) <= 8.0 }
+
+            if (archiveLongitudinal != null) {
+                accelerationFromArchive[index] = archiveLongitudinal
+                val speedValue = speedDeceleration[index]
+                observed[index] = if (speedValue.isFinite()) {
+                    // acc_x is a 3-point-smoothed speed derivative. Blend it
+                    // with the local derivative rather than double-counting it.
+                    archiveLongitudinal * 0.75 + speedValue * 0.25
+                } else {
+                    archiveLongitudinal
+                }
+                confidenceAgreement[index] = if (speedValue.isFinite()) {
+                    (1.0 - abs(archiveLongitudinal - speedValue) / 2.0).coerceIn(0.0, 1.0)
+                } else {
+                    0.65
+                }
+            } else {
+                observed[index] = speedDeceleration[index]
+            }
+        }
+
+        return Dynamics(observed, speedDeceleration, accelerationFromArchive, confidenceAgreement)
+    }
+
+    /**
+     * Finite differences use the actual sample timestamps. Missing/large gaps
+     * are marked unavailable rather than being treated as zero acceleration.
+     */
+    private fun computeSpeedDecelerationG(points: List<TelemetryPoint>): DoubleArray {
         val count = points.size
-        if (count < 2) return DoubleArray(count)
+        if (count < 2) return DoubleArray(count) { Double.NaN }
 
         val segmentSlopes = DoubleArray(count - 1) { Double.NaN }
         for (index in 0 until count - 1) {
             val start = points[index]
             val end = points[index + 1]
-            val dt = (end.date.toEpochMilli() - start.date.toEpochMilli()) / 1000.0
+            val dt = (end.date.toEpochMilli() - start.date.toEpochMilli()) / 1_000.0
             if (dt <= 0.0 || dt > maximumDerivativeGapSeconds) continue
 
             val startSpeed = start.speed / 3.6
             val endSpeed = end.speed / 3.6
-            segmentSlopes[index] = -(endSpeed - startSpeed) / dt / 9.81
+            segmentSlopes[index] = -(endSpeed - startSpeed) / dt / GRAVITY
         }
 
         return DoubleArray(count) { index ->
@@ -140,63 +268,143 @@ class Telemetry1BrakingEstimator(
                 left.isFinite() && right.isFinite() -> (left + right) / 2.0
                 left.isFinite() -> left
                 right.isFinite() -> right
-                else -> 0.0
+                else -> Double.NaN
             }
         }
     }
 
+    private fun calculateConfidence(
+        point: TelemetryPoint,
+        dynamics: Dynamics,
+        index: Int,
+        calibrated: Boolean
+    ): Double {
+        var score = 0.0
+        if (dynamics.archiveLongitudinalG[index].isFinite()) score += 20.0
+        if (dynamics.speedDecelerationG[index].isFinite()) score += 15.0
+        if (point.rpm > 1_000) score += 10.0
+        if (point.gear in 1..8) score += 10.0
+        if (point.throttle.isFinite()) score += 10.0
+        if (point.accelerationY?.isFinite() == true) score += 10.0
+        if (calibrated) score += 15.0
+        if (point.brake) score += 5.0
+        if (point.drs >= 0) score += 5.0
+
+        val agreement = dynamics.confidenceAgreement[index]
+        return (score * (0.70 + 0.30 * agreement)).coerceIn(0.0, 100.0)
+    }
+
+    private fun hasStableGear(points: List<TelemetryPoint>, index: Int): Boolean {
+        val gear = points[index].gear
+        if (gear !in 1..8) return false
+        val previousMatches = index == 0 || points[index - 1].gear == gear
+        val nextMatches = index == points.lastIndex || points[index + 1].gear == gear
+        return previousMatches && nextMatches
+    }
+
     /**
-     * IRLS approximation to asymmetric quantile regression:
-     * G_passive(v) = c0 + c2 * v^2. Speed is scaled by 90 m/s for conditioning.
+     * Iteratively reweighted asymmetric regression estimates the lower envelope
+     * of lift-off deceleration. Ridge terms regularise the correlated RPM/gear
+     * features so the model does not invent large drivetrain effects.
      */
     private fun fitLowerQuantile(
-        speedMs: List<Double>,
+        features: List<DoubleArray>,
         decelerationG: List<Double>
-    ): Pair<Double, Double>? {
-        if (speedMs.size != decelerationG.size || speedMs.size < minimumCoastSamples) return null
+    ): DoubleArray? {
+        if (features.size != decelerationG.size || features.size < minimumCoastSamples) return null
 
-        val x = DoubleArray(speedMs.size) { index ->
-            val normalized = speedMs[index] / 90.0
-            normalized * normalized
-        }
-        val y = decelerationG.toDoubleArray()
-        var c0 = 0.08
-        var scaledC2 = 0.00014 * 90.0 * 90.0
-        val huberScale = 0.08
+        val featureCount = 5
+        var coefficients = doubleArrayOf(0.08, 1.134, 0.0, 0.0, 0.0)
+        val ridge = doubleArrayOf(1e-5, 1e-5, 0.12, 0.12, 0.08)
 
         repeat(60) {
-            var s00 = 0.0
-            var s01 = 0.0
-            var s11 = 0.0
-            var s0y = 0.0
-            var s1y = 0.0
+            val matrix = Array(featureCount) { DoubleArray(featureCount) }
+            val vector = DoubleArray(featureCount)
 
-            for (index in x.indices) {
-                val residual = y[index] - (c0 + scaledC2 * x[index])
+            for (index in features.indices) {
+                val x = features[index]
+                val residual = decelerationG[index] - dot(coefficients, x)
                 val asymmetricWeight = if (residual >= 0.0) quantile else (1.0 - quantile)
-                val robustWeight = if (abs(residual) > huberScale) huberScale / abs(residual) else 1.0
+                val robustWeight = if (abs(residual) > 0.10) 0.10 / abs(residual) else 1.0
                 val weight = asymmetricWeight * robustWeight
-                s00 += weight
-                s01 += weight * x[index]
-                s11 += weight * x[index] * x[index]
-                s0y += weight * y[index]
-                s1y += weight * x[index] * y[index]
+
+                for (row in 0 until featureCount) {
+                    vector[row] += weight * x[row] * decelerationG[index]
+                    for (column in 0 until featureCount) {
+                        matrix[row][column] += weight * x[row] * x[column]
+                    }
+                }
             }
 
-            val determinant = s00 * s11 - s01 * s01
-            if (abs(determinant) < 1e-12) return null
-
-            val nextC0 = ((s0y * s11) - (s1y * s01)) / determinant
-            val nextScaledC2 = ((s1y * s00) - (s0y * s01)) / determinant
-            val boundedC0 = nextC0.coerceIn(0.02, 0.35)
-            val boundedScaledC2 = nextScaledC2.coerceIn(0.00005 * 8100.0, 0.00040 * 8100.0)
-            val delta = max(abs(boundedC0 - c0), abs(boundedScaledC2 - scaledC2))
-            c0 = boundedC0
-            scaledC2 = boundedScaledC2
-            if (delta < 1e-8) return c0 to (scaledC2 / 8100.0)
+            for (index in 0 until featureCount) matrix[index][index] += ridge[index]
+            val solved = solveLinearSystem(matrix, vector) ?: return null
+            val bounded = doubleArrayOf(
+                solved[0].coerceIn(-0.20, 0.60),
+                solved[1].coerceIn(0.05, 3.20),
+                solved[2].coerceIn(-0.50, 0.50),
+                solved[3].coerceIn(-0.50, 0.50),
+                solved[4].coerceIn(-0.40, 0.40)
+            )
+            val delta = coefficients.indices.maxOf { abs(bounded[it] - coefficients[it]) }
+            coefficients = bounded
+            if (delta < 1e-7) return coefficients
         }
 
-        if (!c0.isFinite() || !scaledC2.isFinite()) return null
-        return c0 to (scaledC2 / 8100.0)
+        return coefficients.takeIf { values -> values.all { it.isFinite() } }
+    }
+
+    private fun solveLinearSystem(matrix: Array<DoubleArray>, vector: DoubleArray): DoubleArray? {
+        val size = vector.size
+        val a = Array(size) { row -> matrix[row].copyOf() }
+        val b = vector.copyOf()
+
+        for (pivot in 0 until size) {
+            var bestRow = pivot
+            for (row in pivot + 1 until size) {
+                if (abs(a[row][pivot]) > abs(a[bestRow][pivot])) bestRow = row
+            }
+            if (abs(a[bestRow][pivot]) < 1e-10) return null
+
+            if (bestRow != pivot) {
+                val rowSwap = a[pivot]
+                a[pivot] = a[bestRow]
+                a[bestRow] = rowSwap
+                val valueSwap = b[pivot]
+                b[pivot] = b[bestRow]
+                b[bestRow] = valueSwap
+            }
+
+            val divisor = a[pivot][pivot]
+            for (column in pivot until size) a[pivot][column] /= divisor
+            b[pivot] /= divisor
+
+            for (row in 0 until size) {
+                if (row == pivot) continue
+                val factor = a[row][pivot]
+                if (abs(factor) < 1e-14) continue
+                for (column in pivot until size) {
+                    a[row][column] -= factor * a[pivot][column]
+                }
+                b[row] -= factor * b[pivot]
+            }
+        }
+        return b.takeIf { values -> values.all { it.isFinite() } }
+    }
+
+    private fun dot(first: DoubleArray, second: DoubleArray): Double =
+        first.indices.sumOf { first[it] * second[it] }
+
+    private fun isDrsOpen(value: Int): Boolean = value > 0
+
+    private data class Dynamics(
+        val observedDecelerationG: DoubleArray,
+        val speedDecelerationG: DoubleArray,
+        val archiveLongitudinalG: DoubleArray,
+        val confidenceAgreement: DoubleArray
+    )
+
+    private companion object {
+        const val GRAVITY = 9.80665
+        const val SPEED_SCALE_SQUARED = 90.0 * 90.0
     }
 }
