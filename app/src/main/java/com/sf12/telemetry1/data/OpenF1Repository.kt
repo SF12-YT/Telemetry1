@@ -72,10 +72,10 @@ fun activeRaceControlFlag(
             when (scope) {
                 "TRACK" -> states.remove(ScopeKey("TRACK"))
                 "SECTOR" -> if (event.sector == null) {
-                    states.keys.filter { it.scope == "SECTOR" }.forEach(states::remove)
+                    states.keys.filter { it.scope == "SECTOR" }.forEach { states.remove(it) }
                 } else states.remove(key)
                 "DRIVER" -> if (event.driverNumber == null) {
-                    states.keys.filter { it.scope == "DRIVER" }.forEach(states::remove)
+                    states.keys.filter { it.scope == "DRIVER" }.forEach { states.remove(it) }
                 } else states.remove(key)
             }
         } else if (event.flag.isNotBlank()) {
@@ -93,7 +93,7 @@ fun activeRaceControlFlag(
         else -> 0
     }
     val applicable = states.values.filter { event ->
-        when (event.scope) {
+        when (event.scope.uppercase()) {
             "TRACK" -> true
             "SECTOR" -> event.sector == currentSector
             "DRIVER" -> event.driverNumber == driverNumber
