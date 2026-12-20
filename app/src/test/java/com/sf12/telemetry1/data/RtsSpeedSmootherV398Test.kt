@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
+import kotlin.math.roundToInt
 
 class RtsSpeedSmootherV398Test {
     @Test
@@ -22,6 +23,29 @@ class RtsSpeedSmootherV398Test {
 
         assertTrue("smoothed acceleration should recover the sustained deceleration", kotlin.math.abs(meanAcceleration - acceleration) < 0.65)
         assertTrue(result.all { it.accelerationVariance.isFinite() && it.accelerationVariance > 0.0 })
+    }
+
+    @Test
+    fun recoversDecelerationWithQuantisedSpeedAndIrregularSampling() {
+        val intervals = listOf(250L, 290L, 270L, 280L, 260L, 270L)
+        var timeMs = 0L
+        var intervalIndex = 0
+        val points = (0..24).map { index ->
+            if (index > 0) {
+                timeMs += intervals[intervalIndex % intervals.size]
+                intervalIndex++
+            }
+            val trueSpeedMps = 80.0 - 4.0 * (timeMs / 1_000.0)
+            val quantisedKph = (trueSpeedMps * 3.6).roundToInt().toDouble()
+            point(timeMs, quantisedKph, 6)
+        }
+
+        val result = RtsSpeedSmootherV398().smooth(points)
+        val meanAcceleration = result.subList(5, result.lastIndex - 4)
+            .map { it.accelerationMps2 }
+            .average()
+
+        assertTrue("RTS should tolerate 3.7 Hz-like irregular, quantised speed", kotlin.math.abs(meanAcceleration + 4.0) < 1.0)
     }
 
     @Test
