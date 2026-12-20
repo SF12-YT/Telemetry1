@@ -139,11 +139,23 @@ class TelemetryRepository {
         val session = sessionFor(sessionKey)
         val root = JSONObject(fetchText(rawUrl(session.year, "${session.archivePath}/drivers.json")))
         val rows = root.optJSONArray("drivers") ?: JSONArray()
+        // Older seasons (notably 2018) omit driver numbers from drivers.json.
+        // The combined lap table still carries the code-to-car-number mapping.
+        val lapTable = JSONObject(fetchText(rawUrl(session.year, "${session.archivePath}/session_laptimes.json")))
+        val codes = lapTable.optJSONArray("drv") ?: JSONArray()
+        val numbers = lapTable.optJSONArray("dNum") ?: JSONArray()
+        val numberByCode = buildMap {
+            for (i in 0 until minOf(codes.length(), numbers.length())) {
+                val code = codes.optString(i)
+                val number = numbers.optString(i).toIntOrNull()
+                if (code.isNotBlank() && number != null) put(code, number)
+            }
+        }
         val drivers = buildList {
             for (i in 0 until rows.length()) {
                 val item = rows.optJSONObject(i) ?: continue
-                val number = item.text("dn")?.toIntOrNull() ?: continue
                 val code = item.text("driver") ?: continue
+                val number = item.text("dn")?.toIntOrNull() ?: numberByCode[code] ?: continue
                 val first = item.text("fn").orEmpty()
                 val last = item.text("ln").orEmpty()
                 add(
