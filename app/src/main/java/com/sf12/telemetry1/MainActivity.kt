@@ -85,7 +85,10 @@ import com.sf12.telemetry1.data.TelemetryPoint
 import java.security.KeyStore
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
@@ -240,6 +243,7 @@ private fun Telemetry1App() {
     val latestPrefetchedTelemetry by rememberUpdatedState(prefetchedTelemetry)
     val latestPrefetchedPlaybackOffsets by rememberUpdatedState(prefetchedPlaybackOffsets)
 
+    var lapTelemetryRequestToken by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var loadingLabel by remember { mutableStateOf("Loading season…") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -468,18 +472,26 @@ private fun Telemetry1App() {
                 ) {
                     brakeCalibration
                 }
+            val sourceTelemetry = telemetry
             val cached = withContext(Dispatchers.Default) {
                 postLoadBrakingPipeline.estimateLap(
                     LapTelemetryInputV398(
                         driverId = driver.number.toString(),
                         sessionId = session.key.toString(),
                         lapId = lap.number.toString(),
-                        samples = telemetry
+                        samples = sourceTelemetry
                     ),
                     calibrationEntry
                 )
             }
-            telemetry = cached.samples
+            currentCoroutineContext().ensureActive()
+            if (selectedSession?.key == session.key &&
+                selectedDriver?.number == driver.number &&
+                selectedLap?.number == lap.number &&
+                telemetry === sourceTelemetry
+            ) {
+                telemetry = cached.samples
+            }
         }
     }
 
@@ -594,6 +606,7 @@ private fun Telemetry1App() {
     }
 
     LaunchedEffect(selectedSession?.key, selectedDriver?.number, selectedLap?.number) {
+        val requestToken = ++lapTelemetryRequestToken
         val session = selectedSession ?: return@LaunchedEffect
         val driver = selectedDriver ?: return@LaunchedEffect
         val lap = selectedLap ?: return@LaunchedEffect
@@ -609,12 +622,25 @@ private fun Telemetry1App() {
             prefetchedLapNumber = -1
         }
         try {
-            if (telemetry.isEmpty()) telemetry = repository.getTelemetry(session.key, driver.number, lap)
-            if (telemetry.isEmpty()) error = "No car telemetry samples were returned for this lap."
+            val loaded = if (readyTelemetry.isNotEmpty()) readyTelemetry
+                else repository.getTelemetry(session.key, driver.number, lap)
+            currentCoroutineContext().ensureActive()
+            if (requestToken == lapTelemetryRequestToken &&
+                selectedSession?.key == session.key &&
+                selectedDriver?.number == driver.number &&
+                selectedLap?.number == lap.number
+            ) {
+                telemetry = loaded
+                if (loaded.isEmpty()) error = "No car telemetry samples were returned for this lap."
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (exception: Exception) {
-            error = exception.message ?: "Could not load lap telemetry."
+            if (requestToken == lapTelemetryRequestToken) {
+                error = exception.message ?: "Could not load lap telemetry."
+            }
         } finally {
-            loading = false
+            if (requestToken == lapTelemetryRequestToken) loading = false
         }
     }
 
