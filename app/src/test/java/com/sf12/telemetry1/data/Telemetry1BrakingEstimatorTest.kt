@@ -5,7 +5,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
-import kotlin.math.abs
 
 class Telemetry1BrakingEstimatorTest {
     @Test
@@ -26,7 +25,7 @@ class Telemetry1BrakingEstimatorTest {
     @Test
     fun archiveLongitudinalAccelerationContributesToEstimate() {
         val points = listOf(
-            point(0L, 180.0, brake = false, throttle = 0.0, accelerationX = -9.80665),
+            point(0L, 180.0, brake = false, throttle = 0.0, accelerationX = -19.6133),
             point(270L, 180.0, brake = false, throttle = 0.0, accelerationX = -9.80665),
             point(540L, 180.0, brake = false, throttle = 0.0, accelerationX = -9.80665)
         )
