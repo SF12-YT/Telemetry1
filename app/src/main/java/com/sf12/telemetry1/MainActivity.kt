@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sf12.telemetry1.data.F1Driver
+import com.sf12.telemetry1.data.GridDriverTelemetry
 import com.sf12.telemetry1.data.F1Lap
 import com.sf12.telemetry1.data.F1Session
 import com.sf12.telemetry1.data.Meeting
@@ -120,9 +121,39 @@ private enum class TelemetryMetric(
     val unit: String,
     val colour: Color
 ) {
-    SPEED("Speed", "km/h", Color(0xFFFF454D)),
-    THROTTLE("Throttle", "%", Color(0xFF41C6A3)),
-    RPM("RPM", "rpm", Color(0xFF65A8FF))
+    SPEED("Speed", "km/h", Color(0xFF55A7FF)),
+    THROTTLE("Throttle", "%", Color(0xFF42C98F)),
+    BRAKE("Brake", "%", Color(0xFFFF4D55)),
+    RPM("RPM", "rpm", Color(0xFFB58BFF))
+}
+
+private data class MetricSeries(
+    val metric: TelemetryMetric,
+    val values: List<Double>,
+    val minimum: Double,
+    val maximum: Double
+)
+
+private data class MapDot(
+    val driver: F1Driver,
+    val x: Double,
+    val y: Double
+)
+
+private fun teamDotColor(value: String): Color = try {
+    val normalized = value.removePrefix("#").let { if (it.length == 6) "#$it" else it }
+    Color(android.graphics.Color.parseColor(normalized))
+} catch (_: Exception) {
+    Color(0xFFE53935)
+}
+
+private fun tCamDotColor(value: String): Color {
+    val normalized = value.lowercase()
+    return if (normalized.contains("yellow") || normalized.removePrefix("#") in setOf("ffff00", "fff200", "ffea00", "fce903")) {
+        Color(0xFFFFE500)
+    } else {
+        Color.White
+    }
 }
 
 @Composable
@@ -139,7 +170,11 @@ private fun Telemetry1App() {
     var laps by remember { mutableStateOf(emptyList<F1Lap>()) }
     var selectedLap by remember { mutableStateOf<F1Lap?>(null) }
     var telemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
-    var selectedMetric by remember { mutableStateOf(TelemetryMetric.SPEED) }
+    var selectedMetrics by remember { mutableStateOf(setOf(TelemetryMetric.SPEED)) }
+    var gridTelemetry by remember { mutableStateOf(emptyList<GridDriverTelemetry>()) }
+    var gridLoading by remember { mutableStateOf(false) }
+    var showGrid by remember { mutableStateOf(true) }
+    var followCloseUp by remember { mutableStateOf(false) }
     var playbackIndex by remember { mutableIntStateOf(0) }
     var playbackPosition by remember { mutableFloatStateOf(0f) }
     var playbackOffsets by remember { mutableStateOf(emptyList<Long>()) }
@@ -317,6 +352,23 @@ private fun Telemetry1App() {
         }
     }
 
+    LaunchedEffect(selectedSession?.key, selectedLap?.number) {
+        val session = selectedSession
+        val lap = selectedLap
+        if (session == null || lap == null) {
+            gridTelemetry = emptyList()
+            return@LaunchedEffect
+        }
+        gridLoading = true
+        try {
+            gridTelemetry = repository.getGridTelemetry(session.key, lap.number)
+        } catch (_: Exception) {
+            gridTelemetry = emptyList()
+        } finally {
+            gridLoading = false
+        }
+    }
+
     LaunchedEffect(telemetry) {
         if (telemetry.isEmpty()) {
             playbackOffsets = emptyList()
@@ -346,9 +398,12 @@ private fun Telemetry1App() {
         var baseElapsed = offsets[startLower] +
             ((offsets[startUpper] - offsets[startLower]) * startFraction).toLong()
         var startFrame = withFrameNanos { it }
+        var lastUiFrame = startFrame
 
         while (true) {
             val frameTime = withFrameNanos { it }
+            if (frameTime - lastUiFrame < 33_000_000L) continue
+            lastUiFrame = frameTime
             val frameDelta = (frameTime - startFrame).coerceAtLeast(0L)
             val elapsed = (baseElapsed + (frameDelta.toDouble() * playbackSpeed.toDouble()).toLong())
                 .coerceAtMost(offsets.last().coerceAtLeast(1L))
@@ -528,27 +583,44 @@ private fun Telemetry1App() {
                 }
 
                 item {
-                    CircuitMapPanel(circuitInfo, telemetry, playbackPosition)
+                    CircuitMapPanel(
+                        info = circuitInfo,
+                        points = telemetry,
+                        position = playbackPosition,
+                        selectedDriver = selectedDriver,
+                        gridDrivers = gridTelemetry,
+                        gridLoading = gridLoading,
+                        showGrid = showGrid,
+                        onShowGridChange = { showGrid = it },
+                        followCloseUp = followCloseUp,
+                        onFollowChange = { followCloseUp = it }
+                    )
                 }
 
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TelemetryMetric.entries.forEach { metric ->
                                 FilterChip(
-                                    selected = selectedMetric == metric,
-                                    onClick = { selectedMetric = metric },
-                                    label = { Text(metric.label) },
+                                    selected = metric in selectedMetrics,
+                                    onClick = {
+                                        selectedMetrics = when {
+                                            metric in selectedMetrics && selectedMetrics.size > 1 -> selectedMetrics - metric
+                                            metric !in selectedMetrics -> selectedMetrics + metric
+                                            else -> selectedMetrics
+                                        }
+                                    },
+                                    label = { Text(metric.label, fontSize = 10.sp) },
                                     colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = Color(0xFF4A2027),
-                                        selectedLabelColor = Color.White,
+                                        selectedContainerColor = metric.colour.copy(alpha = 0.22f),
+                                        selectedLabelColor = metric.colour,
                                         labelColor = TextMuted
                                     )
                                 )
                             }
                         }
-                        MetricChart(points = telemetry, metric = selectedMetric, playheadPosition = playbackPosition)
+                        MetricChart(points = telemetry, metrics = selectedMetrics, playheadPosition = playbackPosition)
                     }
                 }
 
@@ -623,21 +695,22 @@ private fun Header(onMenuClick: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "T",
-                color = TextPrimary,
-                fontSize = 37.sp,
-                fontWeight = FontWeight.Black,
-                fontStyle = FontStyle.Italic,
-                letterSpacing = (-3).sp
-            )
-            Text(
-                "1",
-                color = RacingRed,
-                fontSize = 37.sp,
-                fontWeight = FontWeight.Black,
-                fontStyle = FontStyle.Italic
-            )
+            Box(
+                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)).background(PanelRaised),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("T1", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic)
+                Canvas(Modifier.fillMaxSize()) {
+                    val trace = Path().apply {
+                        moveTo(size.width * 0.12f, size.height * 0.79f)
+                        lineTo(size.width * 0.38f, size.height * 0.79f)
+                        lineTo(size.width * 0.53f, size.height * 0.65f)
+                        lineTo(size.width * 0.68f, size.height * 0.65f)
+                        lineTo(size.width * 0.83f, size.height * 0.38f)
+                    }
+                    drawPath(trace, RacingRed, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
+                }
+            }
             Spacer(Modifier.width(12.dp))
             Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 Text(
@@ -823,17 +896,29 @@ private fun StatTile(label: String, value: String, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun MetricChart(points: List<TelemetryPoint>, metric: TelemetryMetric, playheadPosition: Float) {
-    val values = points.map { point ->
-        when (metric) {
-            TelemetryMetric.SPEED -> point.speed
-            TelemetryMetric.THROTTLE -> point.throttle
-            TelemetryMetric.RPM -> point.rpm.toDouble()
+private fun MetricChart(
+    points: List<TelemetryPoint>,
+    metrics: Set<TelemetryMetric>,
+    playheadPosition: Float
+) {
+    val series = remember(points, metrics) {
+        metrics.sortedBy { it.ordinal }.map { metric ->
+            val stride = ((points.size + 599) / 600).coerceAtLeast(1)
+            val indices = (0 until points.size step stride).toMutableList().apply {
+                if (isNotEmpty() && last() != points.lastIndex) add(points.lastIndex)
+            }
+            val values = indices.map { index ->
+                val point = points[index]
+                when (metric) {
+                    TelemetryMetric.SPEED -> point.speed
+                    TelemetryMetric.THROTTLE -> point.throttle
+                    TelemetryMetric.BRAKE -> if (point.brake) 100.0 else 0.0
+                    TelemetryMetric.RPM -> point.rpm.toDouble()
+                }
+            }
+            MetricSeries(metric, values, values.minOrNull() ?: 0.0, values.maxOrNull() ?: 1.0)
         }
     }
-    val minimum = values.minOrNull() ?: 0.0
-    val maximum = values.maxOrNull() ?: 1.0
-    val span = (maximum - minimum).takeIf { it > 0.0 } ?: 1.0
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -849,17 +934,18 @@ private fun MetricChart(points: List<TelemetryPoint>, metric: TelemetryMetric, p
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(metric.label, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Text(
-                    "${formatMetric(maximum, metric)} max",
-                    color = metric.colour,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp
-                )
+                Text("CHANNEL OVERLAY", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("${points.size} samples", color = TextMuted, fontSize = 10.sp)
             }
-            Canvas(
-                modifier = Modifier.fillMaxWidth().height(168.dp)
-            ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                series.forEach { item ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(item.metric.colour))
+                        Text(item.metric.label, color = item.metric.colour, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Canvas(modifier = Modifier.fillMaxWidth().height(168.dp)) {
                 val chartHeight = size.height
                 val chartWidth = size.width
                 for (line in 0..4) {
@@ -871,40 +957,33 @@ private fun MetricChart(points: List<TelemetryPoint>, metric: TelemetryMetric, p
                         strokeWidth = 1.dp.toPx()
                     )
                 }
-
-                if (values.size > 1) {
-                    val path = Path()
-                    values.forEachIndexed { index, value ->
-                        val x = chartWidth * index / (values.size - 1).toFloat()
-                        val normalized = ((value - minimum) / span).toFloat().coerceIn(0f, 1f)
-                        val y = chartHeight - normalized * (chartHeight - 8.dp.toPx()) - 4.dp.toPx()
-                        if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                series.forEach { item ->
+                    if (item.values.size > 1) {
+                        val span = (item.maximum - item.minimum).takeIf { it > 0.0 } ?: 1.0
+                        val path = Path()
+                        item.values.forEachIndexed { index, value ->
+                            val x = chartWidth * index / (item.values.size - 1).toFloat()
+                            val normalized = ((value - item.minimum) / span).toFloat().coerceIn(0f, 1f)
+                            val y = chartHeight - normalized * (chartHeight - 8.dp.toPx()) - 4.dp.toPx()
+                            if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(path, item.metric.colour, style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round))
                     }
-                    drawPath(
-                        path = path,
-                        color = metric.colour,
-                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                    val cursorIndex = playheadPosition.coerceIn(0f, values.lastIndex.toFloat())
-                    val cursorX = chartWidth * cursorIndex / (values.size - 1).toFloat()
-                    val lowerIndex = cursorIndex.toInt().coerceIn(0, values.lastIndex)
-                    val upperIndex = (lowerIndex + 1).coerceAtMost(values.lastIndex)
-                    val fraction = cursorIndex - lowerIndex
-                    val cursorValue = values[lowerIndex] + (values[upperIndex] - values[lowerIndex]) * fraction
-                    val cursorY = chartHeight - (((cursorValue - minimum) / span).toFloat().coerceIn(0f, 1f)) * (chartHeight - 8.dp.toPx()) - 4.dp.toPx()
-                    drawLine(color = Color.White.copy(alpha = 0.75f), start = androidx.compose.ui.geometry.Offset(cursorX, 0f), end = androidx.compose.ui.geometry.Offset(cursorX, chartHeight), strokeWidth = 1.dp.toPx())
-                    drawCircle(color = Color.White, radius = 4.dp.toPx(), center = androidx.compose.ui.geometry.Offset(cursorX, cursorY))
                 }
+                val cursor = playheadPosition.coerceIn(0f, points.lastIndex.toFloat())
+                val cursorX = chartWidth * cursor / points.lastIndex.coerceAtLeast(1)
+                drawLine(
+                    color = Color.White.copy(alpha = 0.72f),
+                    start = androidx.compose.ui.geometry.Offset(cursorX, 0f),
+                    end = androidx.compose.ui.geometry.Offset(cursorX, chartHeight),
+                    strokeWidth = 1.dp.toPx()
+                )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(formatMetric(minimum, metric), color = TextMuted, fontSize = 10.sp)
-                Text("START", color = TextMuted, fontSize = 9.sp, letterSpacing = 1.sp)
-                Text("END", color = TextMuted, fontSize = 9.sp, letterSpacing = 1.sp)
-                Text(formatMetric(maximum, metric), color = TextMuted, fontSize = 10.sp)
-            }
+            Text(
+                "Each channel is scaled to its own range so the shapes remain comparable.",
+                color = TextMuted,
+                fontSize = 9.sp
+            )
         }
     }
 }
@@ -989,11 +1068,24 @@ private fun PlaybackPanel(
 }
 
 @Composable
-private fun CircuitMapPanel(info: CircuitInfo?, points: List<TelemetryPoint>, position: Float) {
-    val valid = points.filter { it.x != null && it.y != null }
+private fun CircuitMapPanel(
+    info: CircuitInfo?,
+    points: List<TelemetryPoint>,
+    position: Float,
+    selectedDriver: F1Driver?,
+    gridDrivers: List<GridDriverTelemetry>,
+    gridLoading: Boolean,
+    showGrid: Boolean,
+    onShowGridChange: (Boolean) -> Unit,
+    followCloseUp: Boolean,
+    onFollowChange: (Boolean) -> Unit
+) {
+    val valid = remember(points, info) {
+        points.filter { it.x != null && it.y != null }
+    }
     if (info == null || valid.size < 2) return
-    val xs = valid.mapNotNull { it.x } + info.corners.map { it.x }
-    val ys = valid.mapNotNull { it.y } + info.corners.map { it.y }
+    val xs = remember(valid, info) { valid.mapNotNull { it.x } + info.corners.map { it.x } }
+    val ys = remember(valid, info) { valid.mapNotNull { it.y } + info.corners.map { it.y } }
     val minX = xs.minOrNull() ?: return
     val maxX = xs.maxOrNull() ?: return
     val minY = ys.minOrNull() ?: return
@@ -1014,134 +1106,115 @@ private fun CircuitMapPanel(info: CircuitInfo?, points: List<TelemetryPoint>, po
         val dy = (corner.y - currentY) / spanY
         dx * dx + dy * dy
     } else null
+    val gridDots = remember(gridDrivers, position) {
+        gridDrivers.mapNotNull { entry ->
+            val samples = entry.points
+            if (samples.isEmpty()) return@mapNotNull null
+            val p = (position / points.lastIndex.coerceAtLeast(1) * samples.lastIndex).coerceIn(0f, samples.lastIndex.toFloat())
+            val lo = p.toInt()
+            val hi = (lo + 1).coerceAtMost(samples.lastIndex)
+            val t = p - lo
+            val p0 = samples[lo]
+            val p1 = samples[hi]
+            val x = if (p0.x != null && p1.x != null) p0.x + (p1.x - p0.x) * t else p0.x ?: p1.x
+            val y = if (p0.y != null && p1.y != null) p0.y + (p1.y - p0.y) * t else p0.y ?: p1.y
+            if (x == null || y == null) null else MapDot(entry.driver, x, y)
+        }
+    }
+
+    val pulse = rememberInfiniteTransition(label = "car-marker-pulse")
+    val pulseScale by pulse.animateFloat(
+        initialValue = 0.9f,
+        targetValue = 1.28f,
+        animationSpec = infiniteRepeatable(animation = tween(durationMillis = 2200), repeatMode = RepeatMode.Restart),
+        label = "car-marker-scale"
+    )
+    val pulseAlpha by pulse.animateFloat(
+        initialValue = 0.48f,
+        targetValue = 0.06f,
+        animationSpec = infiniteRepeatable(animation = tween(durationMillis = 2200), repeatMode = RepeatMode.Restart),
+        label = "car-marker-alpha"
+    )
     val elapsed = (a.date.toEpochMilli() +
         ((b.date.toEpochMilli() - a.date.toEpochMilli()) * fraction).toLong() -
         points.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
 
-    val pulse = rememberInfiniteTransition(label = "car-marker-pulse")
-    val pulseScale by pulse.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "car-marker-scale"
-    )
-    val pulseAlpha by pulse.animateFloat(
-        initialValue = 0.75f,
-        targetValue = 0.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "car-marker-alpha"
-    )
-
-    val title = nearest?.let { "Near turn ${it.number}" } ?: "Circuit position"
     Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text("CIRCUIT POSITION", color = RacingRed, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.3.sp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(nearest?.let { "Near turn ${it.number}" } ?: "Circuit position", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text("LAP ${String.format(Locale.US, "%.1f", elapsed)}s", color = TextMuted, fontSize = 10.sp)
             }
-            Canvas(Modifier.fillMaxWidth().height(190.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                FilterChip(
+                    selected = showGrid,
+                    onClick = { onShowGridChange(!showGrid) },
+                    label = { Text(if (showGrid) "WHOLE GRID" else "SINGLE CAR", fontSize = 9.sp) },
+                    colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF263D52), selectedLabelColor = Color.White, labelColor = TextMuted)
+                )
+                FilterChip(
+                    selected = followCloseUp,
+                    onClick = { onFollowChange(!followCloseUp) },
+                    label = { Text(if (followCloseUp) "FOLLOW ON" else "CLOSE FOLLOW", fontSize = 9.sp) },
+                    colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF263D52), selectedLabelColor = Color.White, labelColor = TextMuted)
+                )
+                if (gridLoading) {
+                    Text("LOADING GRID…", color = TextMuted, fontSize = 8.sp, modifier = Modifier.align(Alignment.CenterVertically))
+                } else if (showGrid) {
+                    Text("${gridDots.size} cars", color = TextMuted, fontSize = 9.sp, modifier = Modifier.align(Alignment.CenterVertically))
+                }
+            }
+            Canvas(Modifier.fillMaxWidth().height(if (followCloseUp) 220.dp else 190.dp)) {
                 val pad = 20.dp.toPx()
-                fun px(x: Double) = pad + ((x - minX) / spanX).toFloat() * (size.width - 2 * pad)
-                fun py(y: Double) = size.height - pad - ((y - minY) / spanY).toFloat() * (size.height - 2 * pad)
+                fun basePx(x: Double) = pad + ((x - minX) / spanX).toFloat() * (size.width - 2 * pad)
+                fun basePy(y: Double) = size.height - pad - ((y - minY) / spanY).toFloat() * (size.height - 2 * pad)
+                val focusX = currentX?.let(::basePx) ?: size.width / 2f
+                val focusY = currentY?.let(::basePy) ?: size.height / 2f
+                val zoom = if (followCloseUp) 2.35f else 1f
+                fun px(x: Double) = if (followCloseUp) size.width / 2f + (basePx(x) - focusX) * zoom else basePx(x)
+                fun py(y: Double) = if (followCloseUp) size.height / 2f + (basePy(y) - focusY) * zoom else basePy(y)
+
                 val path = Path()
                 valid.forEachIndexed { index, point ->
                     val x = px(point.x!!)
                     val y = py(point.y!!)
                     if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
-                drawPath(path, Color(0xFF657386), style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round))
-                val markerPositions = info.corners.map { corner ->
-                    androidx.compose.ui.geometry.Offset(px(corner.x), py(corner.y))
-                }
-                markerPositions.forEach { center ->
-                    drawCircle(Color(0xFFB9C2CF), 4.dp.toPx(), center)
-                }
+                drawPath(path, Color(0xFF657386), style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round))
 
-                // Place each turn label in the first free slot around its marker.
-                // This keeps tightly grouped corners readable instead of stacking text.
-                val nativeCanvas = drawContext.canvas.nativeCanvas
-                val labelPaint = NativePaint(NativePaint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.WHITE
-                    textSize = 10.sp.toPx()
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
-                }
-                val labelBackground = NativePaint(NativePaint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.argb(218, 20, 27, 37)
-                    style = NativePaint.Style.FILL
-                }
-                val labelPadding = 3.dp.toPx()
-                val labelHeight = labelPaint.fontMetrics.descent - labelPaint.fontMetrics.ascent + labelPadding * 2
-                val canvasWidth = size.width
-                val canvasHeight = size.height
-                val margin = 3.dp.toPx()
-                val directions = listOf(
-                    1f to -1f, -1f to -1f, 1f to 1f, -1f to 1f,
-                    0f to -1f, 0f to 1f, 1f to 0f, -1f to 0f
-                )
-                val placedLabels = mutableListOf<android.graphics.RectF>()
-
-                info.corners.forEachIndexed { cornerIndex, corner ->
-                    val center = markerPositions[cornerIndex]
-                    val label = corner.number.toString()
-                    val labelWidth = labelPaint.measureText(label) + labelPadding * 2
-                    val candidates = buildList {
-                        for (ring in 0..5) {
-                            val radius = (8f + ring * 7f).dp.toPx()
-                            directions.forEach { (dx, dy) ->
-                                val horizontalOffset = when {
-                                    dx < 0f -> -labelWidth
-                                    dx > 0f -> 0f
-                                    else -> -labelWidth / 2f
-                                }
-                                val verticalOffset = when {
-                                    dy < 0f -> -labelHeight
-                                    dy > 0f -> 0f
-                                    else -> -labelHeight / 2f
-                                }
-                                val left = (center.x + dx * radius + horizontalOffset)
-                                    .coerceIn(margin, (canvasWidth - labelWidth - margin).coerceAtLeast(margin))
-                                val top = (center.y + dy * radius + verticalOffset)
-                                    .coerceIn(margin, (canvasHeight - labelHeight - margin).coerceAtLeast(margin))
-                                add(android.graphics.RectF(left, top, left + labelWidth, top + labelHeight))
-                            }
-                        }
+                if (!followCloseUp) {
+                    info.corners.forEach { corner ->
+                        drawCircle(Color(0xFFB9C2CF), 3.dp.toPx(), androidx.compose.ui.geometry.Offset(px(corner.x), py(corner.y)))
                     }
-                    val labelRect = candidates.firstOrNull { candidate ->
-                        placedLabels.none { android.graphics.RectF.intersects(it, candidate) } &&
-                            markerPositions.withIndex().none { (otherIndex, marker) ->
-                                otherIndex != cornerIndex && candidate.contains(marker.x, marker.y)
-                            }
-                    } ?: candidates.first()
-                    placedLabels.add(labelRect)
-                    nativeCanvas.drawRoundRect(labelRect, 4.dp.toPx(), 4.dp.toPx(), labelBackground)
-                    nativeCanvas.drawText(
-                        label,
-                        labelRect.left + labelPadding,
-                        labelRect.top + labelPadding - labelPaint.fontMetrics.ascent,
-                        labelPaint
-                    )
                 }
+
+                if (showGrid) {
+                    gridDots.forEach { dot ->
+                        val center = androidx.compose.ui.geometry.Offset(px(dot.x), py(dot.y))
+                        drawCircle(teamDotColor(dot.driver.teamColour), 4.2.dp.toPx(), center)
+                        drawCircle(tCamDotColor(dot.driver.tCamColour), 1.9.dp.toPx(), center)
+                    }
+                }
+
                 if (currentX != null && currentY != null) {
                     val center = androidx.compose.ui.geometry.Offset(px(currentX), py(currentY))
-                    val radius = 9.dp.toPx()
+                    val radius = 5.6.dp.toPx()
                     drawCircle(
-                        color = Color(0xFF70DFFF).copy(alpha = pulseAlpha),
-                        radius = radius * pulseScale,
-                        center = center,
-                        style = Stroke(width = 2.dp.toPx())
+                        teamDotColor(selectedDriver?.teamColour ?: "E53935").copy(alpha = pulseAlpha),
+                        radius * pulseScale,
+                        center,
+                        style = Stroke(width = 1.5.dp.toPx())
                     )
-                    drawCircle(Color(0xFF70DFFF), radius, center)
-                    drawCircle(Color.White.copy(alpha = 0.9f), 2.8.dp.toPx(), center)
+                    drawCircle(teamDotColor(selectedDriver?.teamColour ?: "E53935"), radius, center)
+                    drawCircle(tCamDotColor(selectedDriver?.tCamColour ?: "FFFFFF"), 2.5.dp.toPx(), center)
                 }
             }
-            Text("Light-blue pulsing marker = car · numbered markers = circuit turns", color = TextMuted, fontSize = 9.sp)
+            Text(
+                if (showGrid) "Team-coloured dots show each car; centre colour follows available T-cam metadata. Grid positions use the same lap-progress point." else "Selected car marker follows the telemetry position.",
+                color = TextMuted,
+                fontSize = 8.sp
+            )
         }
     }
 }
@@ -1229,13 +1302,17 @@ private fun BottomTelemetryDock(
                     Text("RPM", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(modifier = Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(4.dp)).background(PanelRaised)) {
-                    Box(modifier = Modifier.fillMaxWidth((throttle / 100.0).toFloat().coerceIn(0f, 1f)).height(5.dp).background(Color(0xFF42C9A5)))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("BRAKE INPUT  ${if (brake) 100 else 0}%", color = Color(0xFFFF5961), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("THROTTLE  ${throttle.roundToInt()}%", color = Color(0xFF70DDBE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
-                Text("THR ${throttle.roundToInt()}%", color = Color(0xFF70DDBE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Text(if (brake) "BRAKE" else "COAST", color = if (brake) Color(0xFFFF7379) else TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                Text(if (drsActive) "DRS" else "DRS —", color = if (drsActive) Color(0xFF70DDBE) else TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Box(modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)).background(PanelRaised)) {
+                    Box(modifier = Modifier.fillMaxWidth((throttle / 100.0).toFloat().coerceIn(0f, 1f)).height(4.dp).background(Color(0xFF42C98F)))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Text(if (drsActive) "DRS ACTIVE" else "DRS —", color = if (drsActive) Color(0xFF70DDBE) else TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).background(PanelRaised).padding(horizontal = 8.dp, vertical = 6.dp),
