@@ -67,9 +67,8 @@ class BrakingNumericalExceptionV398(message: String, cause: Throwable? = null) :
  * Raw telemetry remains immutable. Calibration is resolved before lap-cache
  * lookup and its provenance digest is included in the lap key.
  *
- * The current estimator is not an RTS smoother. This pipeline isolates
- * contiguous segments and caches its deterministic output; replacing the
- * estimator with RTS remains a separate, explicitly uncompleted step.
+ * Each contiguous segment is processed by the speed-only offline RTS
+ * estimator. Raw telemetry remains separate from cached derived output.
  */
 class BrakingPostLoadPipelineV398(
     private val estimator: Telemetry1BrakingEstimator,
@@ -157,12 +156,13 @@ class BrakingPostLoadPipelineV398(
         for ((start, endExclusive) in splitOnDiscontinuitiesV398(rawSnapshot, maxGapSeconds)) {
             val segment = rawSnapshot.subList(start, endExclusive)
             try {
-                val result = estimator.estimateLap(segment, calibration.calibration)
+                val result = estimator.estimateLapRts(segment, calibration.calibration)
                 if (result.size != segment.size || result.any { point ->
                     listOfNotNull(
                         point.residualDecelerationG,
                         point.brakingUtilisationPct,
-                        point.brakingConfidencePct
+                        point.brakingConfidencePct,
+                        point.brakingContributionUncertaintyG
                     ).any { !it.isFinite() }
                 }) {
                     throw BrakingNumericalExceptionV398("Estimator returned invalid segment output")
@@ -308,6 +308,6 @@ private fun updateDoubleV398(md: MessageDigest, value: Double) {
 private fun ByteArray.toHexV398(): String = joinToString("") { "%02x".format(it) }
 
 private const val CALIBRATOR_VERSION_V398 = "v3.9.8-cal"
-private const val ESTIMATOR_VERSION_V398 = "v3.9.8-postload"
+private const val ESTIMATOR_VERSION_V398 = "v3.9.8-rts-postload"
 private const val CALIBRATION_PROVENANCE_SCHEMA_V1 = "telemetry1-calibration-provenance-v1"
 private const val TELEMETRY_DIGEST_SCHEMA_V1 = "telemetry1-telemetry-digest-v1"
