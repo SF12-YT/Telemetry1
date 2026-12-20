@@ -57,7 +57,6 @@ class RtsSpeedSmootherV398(
                 throw BrakingNumericalExceptionV398("RTS smoother received a discontinuous segment")
             }
 
-            val f = doubleArrayOf(1.0, dt, 0.0, 1.0)
             val prior = filteredState[index - 1]
             val p = filteredCov[index - 1]
             val xPred = doubleArrayOf(prior[0] + dt * prior[1], prior[1])
