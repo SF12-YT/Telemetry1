@@ -21,6 +21,20 @@ class BrakingPostLoadPipelineV398Test {
     }
 
     @Test
+    fun structuredCalibrationScopeCacheDoesNotCollideOnDelimiterIds() {
+        val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
+        val coast = listOf(points(180.0))
+        val firstScope = CalibrationScopeKeyV398("driver|x", "session", "stint", "")
+        val secondScope = CalibrationScopeKeyV398("driver", "x|session", "stint", "")
+        val first = pipeline.resolveCalibration(firstScope, coast) { BrakeCalibration.fallback() }
+        val second = pipeline.resolveCalibration(secondScope, coast) { BrakeCalibration.fallback().copy(c0 = 0.11) }
+
+        assertEquals(first.calibrationId, second.calibrationId)
+        assertNotEquals(first.provenanceDigest, second.provenanceDigest)
+        assertEquals(2, pipeline.cacheSizes().first)
+    }
+
+    @Test
     fun calibrationCacheHitsForSameInputsAndInvalidatesWhenInputsChange() {
         val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
         val scope = CalibrationScopeKeyV398("4", "session-1", "SESSION_ALL", "")
