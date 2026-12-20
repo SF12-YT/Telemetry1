@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
+import java.text.Normalizer
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -87,7 +88,7 @@ fun activeRaceControlFlag(
         "YELLOW" -> 80
         "BLACK AND WHITE" -> 70
         "BLUE" -> 60
-        "CHEQUERED", "CHECKERED" -> 50
+        "CHEQUERED", "CHECKERED" -> 110
         "GREEN" -> 10
         else -> 0
     }
@@ -393,7 +394,10 @@ class TelemetryRepository {
     }
 
     private fun normaliseMeetingName(value: String): String =
-        value.lowercase().replace(Regex("[^a-z0-9]"), "")
+        Normalizer.normalize(value, Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
+            .lowercase()
+            .replace(Regex("[^a-z0-9]"), "")
 
     suspend fun getCircuitInfo(url: String?): CircuitInfo? = withContext(Dispatchers.IO) {
         if (url.isNullOrBlank()) return@withContext null
