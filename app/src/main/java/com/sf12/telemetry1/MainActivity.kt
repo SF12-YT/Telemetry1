@@ -66,12 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import com.sf12.telemetry1.data.BlacktopKeyStore
 import com.sf12.telemetry1.data.BrakeCalibration
 import com.sf12.telemetry1.data.Telemetry1BrakingEstimator
-import com.sf12.telemetry1.data.BlacktopRepository
 import com.sf12.telemetry1.data.F1Driver
 import com.sf12.telemetry1.R
 import com.sf12.telemetry1.data.GridDriverTelemetry
@@ -82,6 +78,7 @@ import com.sf12.telemetry1.data.CircuitInfo
 import com.sf12.telemetry1.data.SessionSectorTime
 import com.sf12.telemetry1.data.TelemetryRepository
 import com.sf12.telemetry1.data.TelemetryPoint
+import java.security.KeyStore
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -114,10 +111,24 @@ private val TelemetryColors = darkColorScheme(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        clearLegacyBlacktopCredentials()
         setContent {
             MaterialTheme(colorScheme = TelemetryColors) {
                 Telemetry1App()
             }
+        }
+    }
+
+    private fun clearLegacyBlacktopCredentials() {
+        // Remove the encrypted API key left by pre-multi-signal builds.
+        getSharedPreferences("telemetry1_private_keys", MODE_PRIVATE).edit().clear().apply()
+        try {
+            val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (keyStore.containsAlias("telemetry1_blacktop_aes")) {
+                keyStore.deleteEntry("telemetry1_blacktop_aes")
+            }
+        } catch (_: Exception) {
+            // Credential cleanup must never prevent the telemetry app from opening.
         }
     }
 }
@@ -138,7 +149,10 @@ private enum class TelemetryMetric(
     BRAKE_STATE("Brake state", "state", Color(0xFFFF4D55)),
     RESIDUAL_DECELERATION("Residual G", "G", Color(0xFFFF9B55)),
     BRAKING_UTILISATION("Braking util.", "%", Color(0xFFFFD166)),
-    RPM("RPM", "rpm", Color(0xFFB58BFF))
+    RPM("RPM", "rpm", Color(0xFFB58BFF)),
+    LONGITUDINAL_G("Long G", "G", Color(0xFFFF9B55)),
+    LATERAL_G("Lat G", "G", Color(0xFF62C4FF)),
+    BRAKING_CONFIDENCE("Confidence", "%", Color(0xFFFFD166))
 }
 
 private data class MetricSeries(
@@ -172,18 +186,10 @@ private fun tCamDotColor(value: String): Color {
 
 @Composable
 private fun Telemetry1App() {
-    val context = LocalContext.current
     val repository = remember { TelemetryRepository() }
-    val blacktopRepository = remember { BlacktopRepository() }
     val brakeEstimator = remember { Telemetry1BrakingEstimator() }
-    val blacktopKeyStore = remember { BlacktopKeyStore(context.applicationContext) }
     var brakeCalibration by remember { mutableStateOf(BrakeCalibration.fallback()) }
     var brakeCalibrationBusy by remember { mutableStateOf(false) }
-    var blacktopKeyInput by remember { mutableStateOf("") }
-    var blacktopKeyConfigured by remember { mutableStateOf(blacktopKeyStore.hasKey()) }
-    var blacktopKeyRevision by remember { mutableIntStateOf(0) }
-    var blacktopBrakeSource by remember { mutableStateOf("TracingInsights archive") }
-    var blacktopBrakeDetail by remember { mutableStateOf<String?>(null) }
     var selectedYear by remember { mutableIntStateOf(2025) }
 
     var meetings by remember { mutableStateOf(emptyList<Meeting>()) }
@@ -540,11 +546,10 @@ private fun Telemetry1App() {
         }
     }
 
-    LaunchedEffect(selectedSession?.key, selectedDriver?.number, selectedLap?.number, blacktopKeyRevision) {
+    LaunchedEffect(selectedSession?.key, selectedDriver?.number, selectedLap?.number) {
         val session = selectedSession ?: return@LaunchedEffect
         val driver = selectedDriver ?: return@LaunchedEffect
         val lap = selectedLap ?: return@LaunchedEffect
-        // An autoplay handoff has already installed this lap's samples and timeline.
         if (timelineLapNumber == lap.number && telemetry.isNotEmpty()) return@LaunchedEffect
         loading = true
         loadingLabel = "Loading lap telemetry…"
@@ -558,38 +563,7 @@ private fun Telemetry1App() {
         }
         try {
             if (telemetry.isEmpty()) telemetry = repository.getTelemetry(session.key, driver.number, lap)
-            if (telemetry.isEmpty()) {
-                error = "No car telemetry samples were returned for this lap."
-                blacktopBrakeSource = "Unavailable"
-                blacktopBrakeDetail = null
-            } else {
-                val apiKey = blacktopKeyStore.load()
-                if (apiKey.isNullOrBlank()) {
-                    blacktopBrakeSource = "TracingInsights archive"
-                    blacktopBrakeDetail = null
-                    telemetry = telemetry.map { it.copy(brakeValue = null) }
-                } else {
-                    try {
-                        val brakeSamples = blacktopRepository.getBrakeSamples(
-                            apiKey = apiKey,
-                            year = session.year,
-                            meetingName = selectedMeeting?.name ?: "",
-                            sessionName = session.name,
-                            driverCode = driver.acronym,
-                            lapNumber = lap.number
-                        )
-                        telemetry = withContext(Dispatchers.Default) {
-                            blacktopRepository.overlayBrakeSamples(telemetry, lap, brakeSamples)
-                        }
-                        blacktopBrakeSource = "Blacktop sample-by-sample"
-                        blacktopBrakeDetail = null
-                    } catch (blacktopException: Exception) {
-                        blacktopBrakeSource = "TracingInsights fallback"
-                        blacktopBrakeDetail = blacktopException.message ?: "Blacktop brake data could not be loaded."
-                        telemetry = telemetry.map { it.copy(brakeValue = null) }
-                    }
-                }
-            }
+            if (telemetry.isEmpty()) error = "No car telemetry samples were returned for this lap."
         } catch (exception: Exception) {
             error = exception.message ?: "Could not load lap telemetry."
         } finally {
@@ -759,18 +733,16 @@ private fun Telemetry1App() {
                     fontSize = 11.sp
                 )
                 Text(
-                    "BRAKE SOURCE  ·  $blacktopBrakeSource",
-                    color = if (blacktopBrakeSource.startsWith("Blacktop")) Color(0xFFFF777D) else TextMuted,
+                    "BRAKING MODEL  ·  MULTI-SIGNAL ESTIMATE",
+                    color = TextMuted,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold
                 )
-                if (blacktopBrakeDetail != null) {
-                    Text(
-                        blacktopBrakeDetail.orEmpty(),
-                        color = TextMuted,
-                        fontSize = 9.sp
-                    )
-                }
+                Text(
+                    "Uses speed-derived longitudinal G, path-derived lateral G, RPM, gear, throttle and DRS. Brake ON/OFF is reference evidence, not an estimator gate.",
+                    color = TextMuted,
+                    fontSize = 9.sp
+                )
             }
         }
         if (telemetry.isNotEmpty() && selectedLap != null) {
@@ -813,72 +785,7 @@ private fun Telemetry1App() {
                 item { ChoiceField("Session", selectedSession?.name ?: "Select session", sessions, { it.name }) { selectedSession = it } }
                 item { ChoiceField("Driver", selectedDriver?.let { "${it.acronym} · ${it.teamName}" } ?: "Select driver", drivers, { "${it.acronym} · ${it.teamName}" }) { selectedDriver = it; drawerOpen = false } }
                 item { ChoiceField("Lap", selectedLap?.let { formatLap(it) } ?: "Select lap", laps, { formatLap(it) }) { selectedLap = it; drawerOpen = false } }
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Text(
-                            "BLACKTOP BRAKE DATA",
-                            color = RacingRed,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 1.1.sp
-                        )
-                        OutlinedTextField(
-                            value = blacktopKeyInput,
-                            onValueChange = { blacktopKeyInput = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = { Text("Blacktop API key", fontSize = 11.sp) },
-                            placeholder = { Text(if (blacktopKeyConfigured) "Saved · enter to replace" else "Paste API key", fontSize = 11.sp) },
-                            visualTransformation = PasswordVisualTransformation()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    try {
-                                        blacktopKeyStore.save(blacktopKeyInput)
-                                        blacktopKeyInput = ""
-                                        blacktopKeyConfigured = true
-                                        blacktopKeyRevision++
-                                        blacktopBrakeDetail = null
-                                    } catch (exception: Exception) {
-                                        blacktopBrakeDetail = exception.message ?: "Could not save the key."
-                                    }
-                                },
-                                enabled = blacktopKeyInput.isNotBlank(),
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(9.dp)
-                            ) {
-                                Text("SAVE KEY", fontSize = 10.sp)
-                            }
-                            if (blacktopKeyConfigured) {
-                                OutlinedButton(
-                                    onClick = {
-                                        blacktopKeyStore.remove()
-                                        blacktopKeyInput = ""
-                                        blacktopKeyConfigured = false
-                                        blacktopKeyRevision++
-                                        telemetry = telemetry.map { it.copy(brakeValue = null) }
-                                        blacktopBrakeSource = "TracingInsights archive"
-                                        blacktopBrakeDetail = null
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(9.dp)
-                                ) {
-                                    Text("REMOVE", fontSize = 10.sp)
-                                }
-                            }
-                        }
-                        Text(
-                            if (blacktopKeyConfigured) {
-                                "Key saved encrypted on this device. Blacktop is used only for the brake channel."
-                            } else {
-                                "Add your key to overlay Blacktop's sample-by-sample brake channel. Other telemetry stays on TracingInsights."
-                            },
-                            color = TextMuted,
-                            fontSize = 9.sp
-                        )
-                    }
-                }
+
             }
         }
         }
@@ -1110,17 +1017,22 @@ private fun MetricChart(
                     TelemetryMetric.RESIDUAL_DECELERATION -> point.residualDecelerationG ?: 0.0
                     TelemetryMetric.BRAKING_UTILISATION -> point.brakingUtilisationPct ?: 0.0
                     TelemetryMetric.RPM -> point.rpm.toDouble()
+                    TelemetryMetric.LONGITUDINAL_G -> point.accelerationX?.div(9.80665) ?: 0.0
+                    TelemetryMetric.LATERAL_G -> point.accelerationY?.div(9.80665) ?: 0.0
+                    TelemetryMetric.BRAKING_CONFIDENCE -> point.brakingConfidencePct ?: 0.0
                 }
             }
             val maximum = when (metric) {
                 TelemetryMetric.BRAKE_STATE -> 1.0
-                TelemetryMetric.BRAKING_UTILISATION -> 100.0
+                TelemetryMetric.BRAKING_UTILISATION,
+                TelemetryMetric.BRAKING_CONFIDENCE -> 100.0
                 else -> values.maxOrNull() ?: 1.0
             }
             val fixedZeroMinimum = metric in setOf(
                 TelemetryMetric.BRAKE_STATE,
                 TelemetryMetric.RESIDUAL_DECELERATION,
-                TelemetryMetric.BRAKING_UTILISATION
+                TelemetryMetric.BRAKING_UTILISATION,
+                TelemetryMetric.BRAKING_CONFIDENCE
             )
             MetricSeries(
                 metric,
@@ -1192,26 +1104,19 @@ private fun MetricChart(
             }
             Text(
                 when {
-                    calibrating -> "BRAKE MODEL · CALIBRATING FROM SESSION LAP SAMPLE…"
-                    calibration.isCalibrated -> "BRAKE MODEL · SESSION-SAMPLED · ${calibration.contributingLapCount} laps · ${calibration.coastSampleCount} coast samples"
-                    else -> "BRAKE MODEL · FALLBACK BASELINE · insufficient coast samples for calibration"
+                    calibrating -> "MULTI-SIGNAL MODEL · CALIBRATING SESSION SAMPLES…"
+                    calibration.isCalibrated -> "MULTI-SIGNAL MODEL · ${calibration.contributingLapCount} laps · ${calibration.coastSampleCount} lift-off samples"
+                    else -> "MULTI-SIGNAL MODEL · FALLBACK BASELINE · insufficient lift-off samples for calibration"
                 },
                 color = if (calibration.isCalibrated) Color(0xFFFFD166) else TextMuted,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "Brake state is the source ON/OFF switch. Residual G subtracts the fitted coastdown baseline but can still include engine braking and MGU-K regeneration. Braking utilisation is an experimental deceleration-envelope proxy, NOT measured pedal position.",
+                "The lift-off baseline adapts to speed, RPM, gear and DRS. Longitudinal G is speed-derived and smoothed by the archive; lateral G is path-curvature-derived and adjusts the combined-grip envelope. Residual G can still include MGU-K harvesting and model error, so utilisation is NOT measured pedal position.",
                 color = TextMuted,
                 fontSize = 9.sp
             )
-            if (points.any { it.brakeValue != null }) {
-                Text(
-                    "Blacktop raw brake samples remain available in the brake readout; they are not used to calibrate the estimated channels.",
-                    color = TextMuted,
-                    fontSize = 9.sp
-                )
-            }
         }
     }
 }
