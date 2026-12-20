@@ -181,8 +181,9 @@ class Telemetry1BrakingEstimator(
     }
 
     /**
-     * Offline speed-only RTS estimate. Its acceleration uncertainty is
-     * propagated into brakingContributionUncertaintyG; this remains a
+     * Offline speed-only RTS estimate. Its acceleration covariance is
+     * propagated into brakingContributionUncertaintyG. This does not include
+     * coast-model, engine-braking or MGU-K uncertainty; the result remains a
      * deceleration-derived proxy, not measured hydraulic pedal percentage.
      */
     fun estimateLapRts(
