@@ -434,6 +434,10 @@ private fun Telemetry1App() {
                 }
 
                 item {
+                    CircuitMapPanel(circuitInfo, telemetry, playbackPosition)
+                }
+
+                item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -860,6 +864,68 @@ private fun PlaybackPanel(
                 }
                 androidx.compose.material3.Switch(checked = autoplayNextLap, onCheckedChange = onAutoplayChange)
             }
+        }
+    }
+}
+
+@Composable
+private fun CircuitMapPanel(info: CircuitInfo?, points: List<TelemetryPoint>, position: Float) {
+    val valid = points.filter { it.x != null && it.y != null }
+    if (info == null || valid.size < 2) return
+    val xs = valid.mapNotNull { it.x } + info.corners.map { it.x }
+    val ys = valid.mapNotNull { it.y } + info.corners.map { it.y }
+    val minX = xs.minOrNull() ?: return
+    val maxX = xs.maxOrNull() ?: return
+    val minY = ys.minOrNull() ?: return
+    val maxY = ys.maxOrNull() ?: return
+    val spanX = (maxX - minX).takeIf { it > 0.0 } ?: 1.0
+    val spanY = (maxY - minY).takeIf { it > 0.0 } ?: 1.0
+    val currentIndex = position.roundToInt().coerceIn(0, points.lastIndex)
+    val current = points[currentIndex]
+    val nearest = if (current.x != null && current.y != null) info.corners.minByOrNull { corner ->
+        val dx = (corner.x - current.x!!) / spanX
+        val dy = (corner.y - current.y!!) / spanY
+        dx * dx + dy * dy
+    } else null
+    val elapsed = (current.date.toEpochMilli() - points.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
+    val sector1 = 0.0
+    val title = nearest?.let { "Near turn ${it.number}" } ?: "Circuit position"
+    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("CIRCUIT POSITION", color = RacingRed, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.3.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text("LAP ${String.format(Locale.US, "%.1f", elapsed)}s", color = TextMuted, fontSize = 10.sp)
+            }
+            Canvas(Modifier.fillMaxWidth().height(190.dp)) {
+                val pad = 20.dp.toPx()
+                fun px(x: Double) = pad + ((x - minX) / spanX).toFloat() * (size.width - 2 * pad)
+                fun py(y: Double) = size.height - pad - ((y - minY) / spanY).toFloat() * (size.height - 2 * pad)
+                val path = Path()
+                valid.forEachIndexed { index, point ->
+                    val x = px(point.x!!)
+                    val y = py(point.y!!)
+                    if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path, Color(0xFF657386), style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round))
+                info.corners.forEach { corner ->
+                    val center = androidx.compose.ui.geometry.Offset(px(corner.x), py(corner.y))
+                    drawCircle(Color(0xFFB9C2CF), 4.dp.toPx(), center)
+                    drawContext.canvas.nativeCanvas.drawText(
+                        corner.number.toString(), center.x + 5.dp.toPx(), center.y - 5.dp.toPx(),
+                        NativePaint().apply {
+                            color = android.graphics.Color.WHITE
+                            textSize = 10.sp.toPx()
+                            typeface = android.graphics.Typeface.DEFAULT_BOLD
+                        }
+                    )
+                }
+                if (current.x != null && current.y != null) {
+                    drawCircle(Color(0xFFFF4B54), 8.dp.toPx(), androidx.compose.ui.geometry.Offset(px(current.x!!), py(current.y!!)))
+                    drawCircle(Color.White, 3.dp.toPx(), androidx.compose.ui.geometry.Offset(px(current.x!!), py(current.y!!)))
+                }
+            }
+            Text("Red marker = car · numbered markers = circuit turns", color = TextMuted, fontSize = 9.sp)
         }
     }
 }
