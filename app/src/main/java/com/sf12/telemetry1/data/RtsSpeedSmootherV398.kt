@@ -43,7 +43,6 @@ class RtsSpeedSmootherV398(
         val filteredCov = Array(count) { DoubleArray(4) }
         val predictedState = Array(count) { DoubleArray(2) }
         val predictedCov = Array(count) { DoubleArray(4) }
-        val transitions = Array(count) { doubleArrayOf(1.0, 0.0, 0.0, 1.0) }
         val shiftInflated = BooleanArray(count)
 
         filteredState[0][0] = observations[0]
@@ -59,7 +58,6 @@ class RtsSpeedSmootherV398(
             }
 
             val f = doubleArrayOf(1.0, dt, 0.0, 1.0)
-            transitions[index] = f
             val prior = filteredState[index - 1]
             val p = filteredCov[index - 1]
             val xPred = doubleArrayOf(prior[0] + dt * prior[1], prior[1])
