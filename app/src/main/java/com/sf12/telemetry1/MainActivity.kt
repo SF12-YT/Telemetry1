@@ -339,10 +339,10 @@ private fun Telemetry1App() {
         if (!isPlaying || latestPlaybackOffsets.size < 2) return@LaunchedEffect
 
         var offsets = latestPlaybackOffsets
-        var startPosition = latestPlaybackPosition.coerceIn(0f, offsets.lastIndex.toFloat())
-        var startLower = startPosition.toInt().coerceIn(0, offsets.lastIndex)
-        var startUpper = (startLower + 1).coerceAtMost(offsets.lastIndex)
-        var startFraction = startPosition - startLower
+        val startPosition = latestPlaybackPosition.coerceIn(0f, offsets.lastIndex.toFloat())
+        val startLower = startPosition.toInt().coerceIn(0, offsets.lastIndex)
+        val startUpper = (startLower + 1).coerceAtMost(offsets.lastIndex)
+        val startFraction = startPosition - startLower
         var baseElapsed = offsets[startLower] +
             ((offsets[startUpper] - offsets[startLower]) * startFraction).toLong()
         var startFrame = withFrameNanos { it }
@@ -394,10 +394,6 @@ private fun Telemetry1App() {
                     prefetchedPlaybackOffsets = emptyList()
 
                     offsets = nextOffsets
-                    startPosition = 0f
-                    startLower = 0
-                    startUpper = minOf(1, offsets.lastIndex)
-                    startFraction = 0f
                     baseElapsed = 0L
                     startFrame = frameTime
                 } else {
@@ -1082,6 +1078,8 @@ private fun CircuitMapPanel(info: CircuitInfo?, points: List<TelemetryPoint>, po
                 }
                 val labelPadding = 3.dp.toPx()
                 val labelHeight = labelPaint.fontMetrics.descent - labelPaint.fontMetrics.ascent + labelPadding * 2
+                val canvasWidth = size.width
+                val canvasHeight = size.height
                 val margin = 3.dp.toPx()
                 val directions = listOf(
                     1f to -1f, -1f to -1f, 1f to 1f, -1f to 1f,
@@ -1108,9 +1106,9 @@ private fun CircuitMapPanel(info: CircuitInfo?, points: List<TelemetryPoint>, po
                                     else -> -labelHeight / 2f
                                 }
                                 val left = (center.x + dx * radius + horizontalOffset)
-                                    .coerceIn(margin, (size.width - labelWidth - margin).coerceAtLeast(margin))
+                                    .coerceIn(margin, (canvasWidth - labelWidth - margin).coerceAtLeast(margin))
                                 val top = (center.y + dy * radius + verticalOffset)
-                                    .coerceIn(margin, (size.height - labelHeight - margin).coerceAtLeast(margin))
+                                    .coerceIn(margin, (canvasHeight - labelHeight - margin).coerceAtLeast(margin))
                                 add(android.graphics.RectF(left, top, left + labelWidth, top + labelHeight))
                             }
                         }
