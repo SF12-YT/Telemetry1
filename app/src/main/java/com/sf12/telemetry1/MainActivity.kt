@@ -67,6 +67,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
 import com.sf12.telemetry1.data.BrakeCalibration
+import com.sf12.telemetry1.data.BrakingPostLoadPipelineV398
+import com.sf12.telemetry1.data.CachedCalibrationEntryV398
+import com.sf12.telemetry1.data.CalibrationScopeKeyV398
+import com.sf12.telemetry1.data.LapTelemetryInputV398
 import com.sf12.telemetry1.data.Telemetry1BrakingEstimator
 import com.sf12.telemetry1.data.F1Driver
 import com.sf12.telemetry1.R
@@ -188,6 +192,8 @@ private fun tCamDotColor(value: String): Color {
 private fun Telemetry1App() {
     val repository = remember { TelemetryRepository() }
     val brakeEstimator = remember { Telemetry1BrakingEstimator() }
+    val postLoadBrakingPipeline = remember { BrakingPostLoadPipelineV398(brakeEstimator) }
+    var brakeCalibrationEntry by remember { mutableStateOf<CachedCalibrationEntryV398?>(null) }
     var brakeCalibration by remember { mutableStateOf(BrakeCalibration.fallback()) }
     var brakeCalibrationBusy by remember { mutableStateOf(false) }
     var selectedYear by remember { mutableIntStateOf(2025) }
@@ -391,11 +397,13 @@ private fun Telemetry1App() {
         val session = selectedSession
         val driver = selectedDriver
         if (session == null || driver == null || laps.isEmpty()) {
+            brakeCalibrationEntry = null
             brakeCalibration = BrakeCalibration.fallback()
             brakeCalibrationBusy = false
             return@LaunchedEffect
         }
 
+        brakeCalibrationEntry = null
         brakeCalibration = BrakeCalibration.fallback()
         brakeCalibrationBusy = true
         try {
@@ -410,29 +418,67 @@ private fun Telemetry1App() {
                     }
                 }.awaitAll()
             }
-            brakeCalibration = withContext(Dispatchers.Default) {
-                brakeEstimator.fitSessionCoastdown(sessionSamples)
+            val resolvedEntry = withContext(Dispatchers.Default) {
+                postLoadBrakingPipeline.resolveCalibration(
+                    scope = CalibrationScopeKeyV398(
+                        driverId = driver.number.toString(),
+                        sessionId = session.key.toString(),
+                        stintId = "SESSION_ALL",
+                        coastInputsDigest = ""
+                    ),
+                    coastInputs = sessionSamples
+                ) {
+                    brakeEstimator.fitSessionCoastdown(sessionSamples)
+                }
             }
+            brakeCalibrationEntry = resolvedEntry
+            brakeCalibration = resolvedEntry.calibration
         } catch (_: Exception) {
+            brakeCalibrationEntry = null
             brakeCalibration = BrakeCalibration.fallback()
         } finally {
             brakeCalibrationBusy = false
         }
     }
 
-    // Recalculate derived channels when a new lap or calibration is installed.
-    // The raw brake switch and provider samples remain unchanged.
+    // Resolve calibration first, then use the provenance-aware post-load cache.
+    // Raw provider samples remain untouched and playback never runs estimation.
     LaunchedEffect(
         telemetry.size,
         selectedSession?.key,
         selectedDriver?.number,
         selectedLap?.number,
+        brakeCalibrationEntry,
         brakeCalibration
     ) {
-        if (telemetry.isNotEmpty()) {
-            telemetry = withContext(Dispatchers.Default) {
-                brakeEstimator.estimateLap(telemetry, brakeCalibration)
+        val session = selectedSession
+        val driver = selectedDriver
+        val lap = selectedLap
+        if (telemetry.isNotEmpty() && session != null && driver != null && lap != null) {
+            val calibrationEntry = brakeCalibrationEntry
+                ?: postLoadBrakingPipeline.resolveCalibration(
+                    scope = CalibrationScopeKeyV398(
+                        driverId = driver.number.toString(),
+                        sessionId = session.key.toString(),
+                        stintId = "SESSION_ALL",
+                        coastInputsDigest = ""
+                    ),
+                    coastInputs = emptyList()
+                ) {
+                    brakeCalibration
+                }
+            val cached = withContext(Dispatchers.Default) {
+                postLoadBrakingPipeline.estimateLap(
+                    LapTelemetryInputV398(
+                        driverId = driver.number.toString(),
+                        sessionId = session.key.toString(),
+                        lapId = lap.number.toString(),
+                        samples = telemetry
+                    ),
+                    calibrationEntry
+                )
             }
+            telemetry = cached.samples
         }
     }
 
