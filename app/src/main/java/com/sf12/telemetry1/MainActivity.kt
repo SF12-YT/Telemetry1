@@ -1383,6 +1383,7 @@ private fun formatMetric(value: Double, metric: TelemetryMetric): String {
     return when (metric) {
         TelemetryMetric.SPEED -> "${value.roundToInt()} ${metric.unit}"
         TelemetryMetric.THROTTLE -> "${value.roundToInt()}${metric.unit}"
+        TelemetryMetric.BRAKE -> "${value.roundToInt()}${metric.unit}"
         TelemetryMetric.RPM -> "${compactNumber(value.roundToInt())} ${metric.unit}"
     }
 }
