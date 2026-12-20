@@ -1,15 +1,14 @@
 package com.sf12.telemetry1
 
 import android.os.Bundle
-import android.graphics.Paint as NativePaint
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,12 +60,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.painterResource
 import com.sf12.telemetry1.data.F1Driver
+import com.sf12.telemetry1.R
 import com.sf12.telemetry1.data.GridDriverTelemetry
 import com.sf12.telemetry1.data.F1Lap
 import com.sf12.telemetry1.data.F1Session
@@ -364,7 +364,8 @@ private fun Telemetry1App() {
         }
         gridLoading = true
         try {
-            gridTelemetry = repository.getGridTelemetry(session.key, lap.number)
+            val referenceTime = lap.dateStart.plusMillis((lap.durationSeconds * 500.0).toLong())
+            gridTelemetry = repository.getGridTelemetry(session.key, referenceTime)
         } catch (_: Exception) {
             gridTelemetry = emptyList()
         } finally {
@@ -701,20 +702,14 @@ private fun Header(onMenuClick: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)).background(PanelRaised),
+                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(11.dp)).background(Color(0xFF090B0F)),
                 contentAlignment = Alignment.Center
             ) {
-                Text("T1", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic)
-                Canvas(Modifier.fillMaxSize()) {
-                    val trace = Path().apply {
-                        moveTo(size.width * 0.12f, size.height * 0.79f)
-                        lineTo(size.width * 0.38f, size.height * 0.79f)
-                        lineTo(size.width * 0.53f, size.height * 0.65f)
-                        lineTo(size.width * 0.68f, size.height * 0.65f)
-                        lineTo(size.width * 0.83f, size.height * 0.38f)
-                    }
-                    drawPath(trace, RacingRed, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
-                }
+                Image(
+                    painter = painterResource(id = R.drawable.ic_t1_foreground),
+                    contentDescription = "Telemetry1 app logo",
+                    modifier = Modifier.size(44.dp)
+                )
             }
             Spacer(Modifier.width(12.dp))
             Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
@@ -1113,19 +1108,12 @@ private fun CircuitMapPanel(
         val dy = (corner.y - currentY) / spanY
         dx * dx + dy * dy
     } else null
-    val gridDots = remember(gridDrivers, position, gridSelection) {
+    val targetTimeMillis = a.date.toEpochMilli() +
+        ((b.date.toEpochMilli() - a.date.toEpochMilli()) * fraction).toLong()
+    val gridDots = remember(gridDrivers, targetTimeMillis, gridSelection) {
         gridDrivers.filter { gridSelection == null || it.driver.number in gridSelection }.mapNotNull { entry ->
-            val samples = entry.points
-            if (samples.isEmpty()) return@mapNotNull null
-            val p = (position / points.lastIndex.coerceAtLeast(1) * samples.lastIndex).coerceIn(0f, samples.lastIndex.toFloat())
-            val lo = p.toInt()
-            val hi = (lo + 1).coerceAtMost(samples.lastIndex)
-            val t = p - lo
-            val p0 = samples[lo]
-            val p1 = samples[hi]
-            val x = if (p0.x != null && p1.x != null) p0.x + (p1.x - p0.x) * t else p0.x ?: p1.x
-            val y = if (p0.y != null && p1.y != null) p0.y + (p1.y - p0.y) * t else p0.y ?: p1.y
-            if (x == null || y == null) null else MapDot(entry.driver, x, y)
+            val positionAtTime = positionAtTimestamp(entry.points, targetTimeMillis) ?: return@mapNotNull null
+            MapDot(entry.driver, positionAtTime.first, positionAtTime.second)
         }
     }
 
@@ -1334,13 +1322,24 @@ private fun BottomTelemetryDock(
                     Text("RPM", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("BRAKE INPUT  ${if (brake) 100 else 0}%", color = Color(0xFFFF5961), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("THROTTLE  ${throttle.roundToInt()}%", color = Color(0xFF70DDBE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("THROTTLE", color = Color(0xFF70DDBE), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("${throttle.roundToInt()}%", color = Color(0xFF70DDBE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)).background(PanelRaised)) {
+                        Box(modifier = Modifier.fillMaxWidth((throttle / 100.0).toFloat().coerceIn(0f, 1f)).height(5.dp).background(Color(0xFF42C98F)))
+                    }
                 }
-                Box(modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)).background(PanelRaised)) {
-                    Box(modifier = Modifier.fillMaxWidth((throttle / 100.0).toFloat().coerceIn(0f, 1f)).height(4.dp).background(Color(0xFF42C98F)))
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("BRAKE", color = Color(0xFFFF5961), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("${if (brake) 100 else 0}%", color = Color(0xFFFF5961), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)).background(PanelRaised)) {
+                        Box(modifier = Modifier.fillMaxWidth(if (brake) 1f else 0f).height(5.dp).background(Color(0xFFFF454D)))
+                    }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Text(if (drsActive) "DRS ACTIVE" else "DRS —", color = if (drsActive) Color(0xFF70DDBE) else TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold)
@@ -1357,6 +1356,40 @@ private fun BottomTelemetryDock(
             }
         }
     }
+}
+
+private fun positionAtTimestamp(points: List<TelemetryPoint>, timestampMillis: Long): Pair<Double, Double>? {
+    if (points.isEmpty()) return null
+    val search = points.binarySearch { it.date.toEpochMilli().compareTo(timestampMillis) }
+    if (search >= 0) {
+        val point = points[search]
+        val x = point.x ?: return null
+        val y = point.y ?: return null
+        return x to y
+    }
+
+    val upper = -search - 1
+    if (upper == 0 || upper >= points.size) {
+        val nearest = points[if (upper == 0) 0 else points.lastIndex]
+        if (kotlin.math.abs(nearest.date.toEpochMilli() - timestampMillis) > 1_500L) return null
+        val x = nearest.x ?: return null
+        val y = nearest.y ?: return null
+        return x to y
+    }
+
+    val before = points[upper - 1]
+    val after = points[upper]
+    val beforeTime = before.date.toEpochMilli()
+    val afterTime = after.date.toEpochMilli()
+    val interval = (afterTime - beforeTime).coerceAtLeast(1L)
+    val fraction = ((timestampMillis - beforeTime).toDouble() / interval).coerceIn(0.0, 1.0)
+    val x0 = before.x
+    val x1 = after.x
+    val y0 = before.y
+    val y1 = after.y
+    val x = if (x0 != null && x1 != null) x0 + (x1 - x0) * fraction else x0 ?: x1
+    val y = if (y0 != null && y1 != null) y0 + (y1 - y0) * fraction else y0 ?: y1
+    return if (x == null || y == null) null else x to y
 }
 
 private fun buildPlaybackOffsets(points: List<TelemetryPoint>): List<Long> {
