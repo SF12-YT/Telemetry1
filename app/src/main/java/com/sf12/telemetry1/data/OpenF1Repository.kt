@@ -56,6 +56,7 @@ data class F1Lap(
     val number: Int,
     val durationSeconds: Double,
     val dateStart: Instant,
+    val sessionStartSeconds: Double = 0.0,
     val sector1: Double?,
     val sector2: Double?,
     val sector3: Double?,
@@ -213,6 +214,7 @@ class TelemetryRepository {
                         number = number,
                         durationSeconds = duration,
                         dateStart = date,
+                        sessionStartSeconds = sessionTimes?.numberAt(i) ?: 0.0,
                         sector1 = s1?.numberAt(i),
                         sector2 = s2?.numberAt(i),
                         sector3 = s3?.numberAt(i),
@@ -350,7 +352,13 @@ class TelemetryRepository {
                 val elapsed = times.numberAt(i) ?: continue
                 add(
                     TelemetryPoint(
-                        date = lap.dateStart.plusMillis((elapsed * 1000.0).toLong()),
+                        // TracingInsights telemetry "time" is session-relative
+                        // (FastF1 Telemetry.Time), not lap-relative. Convert it
+                        // back to an offset from this lap's actual start before
+                        // adding it to LapStartDate. Without this subtraction,
+                        // each driver's map position is shifted by their session
+                        // clock and drivers appear at unrelated places on track.
+                        date = lap.dateStart.plusMillis(((elapsed - lap.sessionStartSeconds) * 1000.0).toLong()),
                         speed = speed?.numberAt(i) ?: 0.0,
                         rpm = (rpm?.numberAt(i) ?: 0.0).toInt(),
                         gear = (gear?.numberAt(i) ?: 0.0).toInt(),
