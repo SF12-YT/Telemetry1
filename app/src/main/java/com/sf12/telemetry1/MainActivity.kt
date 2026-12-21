@@ -223,6 +223,12 @@ private fun Telemetry1App() {
     var telemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
     var raceControlEvents by remember { mutableStateOf(emptyList<RaceControlEvent>()) }
     var teamRadioEvents by remember { mutableStateOf(emptyList<TeamRadioEvent>()) }
+    val radioLapCounts = remember(laps, teamRadioEvents, selectedDriver?.number) {
+        mapTeamRadioEventsToLaps(
+            teamRadioEvents.filter { it.driverNumber == selectedDriver?.number },
+            laps
+        ).groupingBy { it.lapNumber }.eachCount()
+    }
     var selectedMetrics by remember { mutableStateOf(setOf(TelemetryMetric.SPEED)) }
     var gridTelemetry by remember { mutableStateOf(emptyList<GridDriverTelemetry>()) }
     var gridLoading by remember { mutableStateOf(false) }
@@ -240,6 +246,7 @@ private fun Telemetry1App() {
     var previousRadioPlaybackTime by remember { mutableStateOf<Instant?>(null) }
     val radioPlaybackActive by rememberUpdatedState(isPlaying)
     val radioPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+    val latestRadioPlaybackTime by rememberUpdatedState(telemetry.getOrNull(playbackIndex)?.date)
     DisposableEffect(radioPlayer) {
         radioPlayer.setOnCompletionListener { player ->
             radioPrepared = false
@@ -612,7 +619,7 @@ private fun Telemetry1App() {
                 .asSequence()
                 .filter { it.driverNumber == selectedDriver?.number }
                 .filter { it.date.isAfter(previousTime) && !it.date.isAfter(currentTime) }
-                .lastOrNull()
+                .firstOrNull()
             if (nextRadio != null) {
                 radioPrepared = false
                 try {
@@ -622,7 +629,20 @@ private fun Telemetry1App() {
                         radioPrepared = true
                         try {
                             player.playbackParams = PlaybackParams().setSpeed(radioPlaybackSpeed.coerceIn(0.5f, 4f))
-                            if (radioPlaybackActive) player.start()
+                            // Preparing a remote MP3 takes time. Seek into the clip by the
+                            // telemetry time elapsed since its event timestamp so audio
+                            // remains aligned instead of starting late.
+                            val now = latestRadioPlaybackTime
+                            val elapsedMs = now?.let {
+                                java.time.Duration.between(nextRadio.date, it).toMillis().coerceAtLeast(0L)
+                            } ?: 0L
+                            if (elapsedMs >= player.duration.toLong()) {
+                                radioPrepared = false
+                                player.reset()
+                            } else {
+                                if (elapsedMs > 0L) player.seekTo(elapsedMs.toInt())
+                                if (radioPlaybackActive) player.start()
+                            }
                         } catch (_: Exception) { }
                     }
                     radioPlayer.prepareAsync()
@@ -972,7 +992,7 @@ private fun Telemetry1App() {
                 item { ChoiceField("Grand Prix", selectedMeeting?.name ?: "Loading…", meetings, { it.name }) { selectedMeeting = it } }
                 item { ChoiceField("Session", selectedSession?.name ?: "Select session", sessions, { it.name }) { selectedSession = it } }
                 item { ChoiceField("Driver", selectedDriver?.let { "${it.acronym} · ${it.teamName}" } ?: "Select driver", drivers, { "${it.acronym} · ${it.teamName}" }) { selectedDriver = it; drawerOpen = false } }
-                item { ChoiceField("Lap", selectedLap?.let { formatLap(it) } ?: "Select lap", laps, { formatLap(it) }) { selectedLap = it; drawerOpen = false } }
+                item { ChoiceField("Lap", selectedLap?.let { formatLap(it, radioLapCounts[it.number] ?: 0) } ?: "Select lap", laps, { formatLap(it, radioLapCounts[it.number] ?: 0) }) { selectedLap = it; drawerOpen = false } }
 
             }
         }
@@ -1853,8 +1873,9 @@ private fun buildPlaybackOffsets(points: List<TelemetryPoint>): List<Long> {
     return points.map { ((it.date.toEpochMilli() - origin).coerceAtLeast(0L)) * 1_000_000L }
 }
 
-private fun formatLap(lap: F1Lap): String {
-    return "Lap ${lap.number} · ${formatLapTime(lap.durationSeconds)}"
+private fun formatLap(lap: F1Lap, radioCount: Int = 0): String {
+    val radioLabel = if (radioCount > 0) " · RADIO $radioCount" else ""
+    return "Lap ${lap.number} · ${formatLapTime(lap.durationSeconds)}$radioLabel"
 }
 
 private fun formatLapTime(seconds: Double): String {
