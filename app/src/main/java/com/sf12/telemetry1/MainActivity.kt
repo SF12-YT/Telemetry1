@@ -594,7 +594,7 @@ private fun Telemetry1App() {
         try { radioPlayer.reset() } catch (_: Exception) { }
     }
 
-    LaunchedEffect(isPlaying, playbackIndex, telemetry, teamRadioEvents, playbackSpeed) {
+    LaunchedEffect(isPlaying, playbackIndex, telemetry, teamRadioEvents, selectedDriver?.number, playbackSpeed) {
         if (telemetry.isEmpty() || playbackIndex !in telemetry.indices) return@LaunchedEffect
         val currentTime = telemetry[playbackIndex].date
         val previousTime = previousRadioPlaybackTime
