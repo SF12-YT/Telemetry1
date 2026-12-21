@@ -589,7 +589,7 @@ private fun Telemetry1App() {
 
     // Team radio follows the absolute session timestamps of the selected lap.
     // A clip starts automatically when playback crosses its recorded timestamp.
-    LaunchedEffect(selectedSession?.key, selectedLap?.number, telemetry) {
+    LaunchedEffect(selectedSession?.key, selectedDriver?.number, selectedLap?.number, telemetry) {
         previousRadioPlaybackTime = telemetry.firstOrNull()?.date
         radioPrepared = false
         try { radioPlayer.reset() } catch (_: Exception) { }
