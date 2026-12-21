@@ -25,6 +25,20 @@ class RaceControlFlagTest {
     )
 
     @Test
+    fun timezoneFreeArchiveLapStartIsParsedAsUtc() {
+        val repository = TelemetryRepository()
+
+        assertEquals(
+            Instant.parse("2025-05-18T13:41:30.037Z"),
+            repository.parseInstant("2025-05-18T13:41:30.037000000")
+        )
+        assertEquals(
+            Instant.parse("2025-05-18T13:41:30.037Z"),
+            repository.parseInstant("2025-05-18T13:41:30.037Z")
+        )
+    }
+
+    @Test
     fun telemetrySamplesUseLapRelativeTimeWithoutSubtractingSessionClock() {
         val lapStart = Instant.parse("2025-05-18T13:41:30.037Z")
 
