@@ -89,6 +89,7 @@ import com.sf12.telemetry1.data.SessionSectorTime
 import com.sf12.telemetry1.data.TelemetryRepository
 import com.sf12.telemetry1.data.TelemetryPoint
 import com.sf12.telemetry1.data.RaceControlEvent
+import com.sf12.telemetry1.data.TeamRadioEvent
 import com.sf12.telemetry1.data.activeRaceControlFlag
 import java.security.KeyStore
 import java.time.Instant
@@ -222,6 +223,17 @@ private fun Telemetry1App() {
     var telemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
     var raceControlEvents by remember { mutableStateOf(emptyList<RaceControlEvent>()) }
     var teamRadioEvents by remember { mutableStateOf(emptyList<TeamRadioEvent>()) }
+    var selectedMetrics by remember { mutableStateOf(setOf(TelemetryMetric.SPEED)) }
+    var gridTelemetry by remember { mutableStateOf(emptyList<GridDriverTelemetry>()) }
+    var gridLoading by remember { mutableStateOf(false) }
+    var showGrid by remember { mutableStateOf(false) }
+    var gridSelection by remember { mutableStateOf<Set<Int>?>(null) }
+    var followCloseUp by remember { mutableStateOf(false) }
+    var playbackIndex by remember { mutableIntStateOf(0) }
+    var playbackPosition by remember { mutableFloatStateOf(0f) }
+    var playbackOffsets by remember { mutableStateOf(emptyList<Long>()) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableStateOf(1.0f) }
     val context = LocalContext.current
     val radioPlayer = remember { MediaPlayer() }
     var radioPrepared by remember { mutableStateOf(false) }
@@ -242,17 +254,6 @@ private fun Telemetry1App() {
             try { radioPlayer.release() } catch (_: Exception) { }
         }
     }
-    var selectedMetrics by remember { mutableStateOf(setOf(TelemetryMetric.SPEED)) }
-    var gridTelemetry by remember { mutableStateOf(emptyList<GridDriverTelemetry>()) }
-    var gridLoading by remember { mutableStateOf(false) }
-    var showGrid by remember { mutableStateOf(false) }
-    var gridSelection by remember { mutableStateOf<Set<Int>?>(null) }
-    var followCloseUp by remember { mutableStateOf(false) }
-    var playbackIndex by remember { mutableIntStateOf(0) }
-    var playbackPosition by remember { mutableFloatStateOf(0f) }
-    var playbackOffsets by remember { mutableStateOf(emptyList<Long>()) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var playbackSpeed by remember { mutableStateOf(1.0f) }
     var autoplayNextLap by remember { mutableStateOf(false) }
     var prefetchedLapNumber by remember { mutableIntStateOf(-1) }
     var prefetchedTelemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
