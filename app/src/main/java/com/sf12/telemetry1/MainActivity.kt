@@ -1465,14 +1465,14 @@ private fun RedBullSteeringWheelPanel(
                                             "RPM",
                                             rpm.toString(),
                                             Modifier.weight(1f),
-                                            valueSize = 4,
+                                            valueSize = 3.5f,
                                             valueColor = Color(0xFFFFD08A)
                                         )
                                         WheelDisplayCell(
                                             "S2",
                                             wheelSectorTime(lap?.sector2),
                                             Modifier.weight(1f),
-                                            valueSize = 4,
+                                            valueSize = 3.5f,
                                             valueColor = Color(0xFFDAE7F4)
                                         )
                                     }
@@ -1483,7 +1483,7 @@ private fun RedBullSteeringWheelPanel(
                                                 "SPEED",
                                                 speed.roundToInt().toString(),
                                                 Modifier.weight(1f),
-                                                valueSize = 4,
+                                                valueSize = 3.5f,
                                                 valueColor = Color(0xFF8FC7FF)
                                             )
                                             WheelDisplayCell(
@@ -1498,14 +1498,14 @@ private fun RedBullSteeringWheelPanel(
                                                 "",
                                                 "--.-°",
                                                 Modifier.weight(1f),
-                                                valueSize = 4,
+                                                valueSize = 3.5f,
                                                 valueColor = Color(0xFFFFD08A)
                                             )
                                             WheelDisplayCell(
                                                 "",
                                                 "--.-°",
                                                 Modifier.weight(1f),
-                                                valueSize = 4,
+                                                valueSize = 3.5f,
                                                 valueColor = Color(0xFFFFD08A)
                                             )
                                         }
@@ -1521,14 +1521,14 @@ private fun RedBullSteeringWheelPanel(
                                                 "",
                                                 "--.-°",
                                                 Modifier.weight(1f),
-                                                valueSize = 4,
+                                                valueSize = 3.5f,
                                                 valueColor = Color(0xFFFFD08A)
                                             )
                                             WheelDisplayCell(
                                                 "",
                                                 "--.-°",
                                                 Modifier.weight(1f),
-                                                valueSize = 4,
+                                                valueSize = 3.5f,
                                                 valueColor = Color(0xFFFFD08A)
                                             )
                                         }
@@ -1537,13 +1537,13 @@ private fun RedBullSteeringWheelPanel(
                                                 "BIAS",
                                                 "--.-%",
                                                 Modifier.weight(1f),
-                                                valueSize = 4
+                                                valueSize = 3.5f
                                             )
                                             WheelDisplayCell(
                                                 "FUEL",
                                                 "--.- kg",
                                                 Modifier.weight(1f),
-                                                valueSize = 4
+                                                valueSize = 3.5f
                                             )
                                         }
                                     }
@@ -1553,21 +1553,21 @@ private fun RedBullSteeringWheelPanel(
                                             "DRS",
                                             if (drsActive) "OPEN" else "OFF",
                                             Modifier.weight(1f),
-                                            valueSize = 4,
+                                            valueSize = 3.5f,
                                             valueColor = if (drsActive) Color(0xFF63E6A2) else Color(0xFFCED5DE)
                                         )
                                         WheelDisplayCell(
                                             "LAP TIME",
                                             wheelLapTime(lapElapsedSeconds),
                                             Modifier.weight(1.2f),
-                                            valueSize = 4,
+                                            valueSize = 3.5f,
                                             valueColor = Color(0xFFFFD08A)
                                         )
                                         WheelDisplayCell(
                                             "ERS",
                                             "--%",
                                             Modifier.weight(1f),
-                                            valueSize = 4
+                                            valueSize = 3.5f
                                         )
                                     }
                                 }
