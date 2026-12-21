@@ -1556,7 +1556,10 @@ private fun AllDriverPositionChart(
                     }
                 }
                 val totalSpan = (maxTime - minTime).toDouble()
-                val windowSpan = totalSpan * 0.22
+                // Lap classifications are sparse (usually one point per completed lap),
+                // so keep enough time to show several adjacent position changes while
+                // still behaving as a close-up against a full practice/qualifying session.
+                val windowSpan = minOf(totalSpan, 180_000.0)
                 val xMin = if (viewMode == GraphViewMode.STILL) minTime.toDouble()
                     else ((playheadTimeMillis ?: minTime).toDouble() - windowSpan / 2).coerceIn(minTime.toDouble(), maxTime.toDouble() - windowSpan)
                 val xMax = if (viewMode == GraphViewMode.STILL) maxTime.toDouble() else xMin + windowSpan
