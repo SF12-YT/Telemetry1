@@ -1392,7 +1392,7 @@ private fun RedBullSteeringWheelPanel(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionHeading("STEERING WHEEL", "Red Bull · $year · ${driver.acronym}")
+        SectionHeading("STEERING WHEEL", "Red Bull 2022 · $year · ${driver.acronym}")
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF10151D)),
@@ -1403,14 +1403,14 @@ private fun RedBullSteeringWheelPanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val imageAspect = 768f / 665f
-                val imageScale = 0.94f
+                val imageAspect = 1914f / 842f
+                val imageScale = 1.0f
                 // Reserve one constant diagonal-sized viewport. The rotated image and
                 // its LCD overlay move inside it; telemetry rows never trigger reflow.
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier.fillMaxWidth()
-                            .height(maxWidth * imageScale * 1.24f)
+                            .height(maxWidth / imageAspect * 1.02f)
                     ) {
                         Box(
                             modifier = Modifier.fillMaxWidth(imageScale)
@@ -1439,11 +1439,11 @@ private fun RedBullSteeringWheelPanel(
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 Column(
                                     modifier = Modifier.offset(
-                                        x = maxWidth * 0.116f,
-                                        y = maxHeight * 0.310f
+                                        x = maxWidth * 0.376f,
+                                        y = maxHeight * 0.118f
                                     )
-                                        .width(maxWidth * 0.768f)
-                                        .height(maxHeight * 0.490f)
+                                        .width(maxWidth * 0.198f)
+                                        .height(maxHeight * 0.274f)
                                         .clip(RoundedCornerShape(1.5.dp))
                                         .background(Color(0xF20A0E14))
                                         .border(0.8.dp, Color(0xFFCFD5DC))
