@@ -425,7 +425,7 @@ class TelemetryRepository {
                 val scope = rawScope.takeIf { it in setOf("TRACK", "SECTOR", "DRIVER") }
                     ?: if (inferredFlag != "BLUE") "TRACK" else continue
                 val driver = row.optInt("driver_number", -1).takeIf { it > 0 }
-                val sector = row.optInt("sector", -1).takeIf { it in 1..3 }
+                val sector = parseRaceControlSector(row.optInt("sector", -1))
                 if (scope == "DRIVER" && driver == null) continue
                 if (scope == "SECTOR" && sector == null) continue
                 add(
@@ -442,6 +442,8 @@ class TelemetryRepository {
             }
         }.sortedBy { it.date }
     }
+
+    internal fun parseRaceControlSector(value: Int): Int? = value.takeIf { it > 0 }
 
     internal fun inferRaceControlFlag(flag: String, category: String, message: String): String? {
         if (flag.isNotBlank()) return flag
