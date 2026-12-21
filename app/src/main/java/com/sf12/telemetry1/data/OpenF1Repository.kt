@@ -98,6 +98,7 @@ fun activeRaceControlFlag(
     fun priority(flag: String): Int = when (flag.uppercase()) {
         "RED" -> 100
         "DOUBLE YELLOW" -> 90
+        "SC", "VSC" -> 85
         "YELLOW" -> 80
         "BLACK AND WHITE" -> 70
         "CHEQUERED", "CHECKERED" -> 110
