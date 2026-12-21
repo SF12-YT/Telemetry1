@@ -25,6 +25,17 @@ class RaceControlFlagTest {
     )
 
     @Test
+    fun marshalSectorParserAcceptsOpenF1IdsBeyondTimingSectors() {
+        val repository = TelemetryRepository()
+
+        assertEquals(1, repository.parseRaceControlSector(1))
+        assertEquals(8, repository.parseRaceControlSector(8))
+        assertEquals(9, repository.parseRaceControlSector(9))
+        assertNull(repository.parseRaceControlSector(0))
+        assertNull(repository.parseRaceControlSector(-1))
+    }
+
+    @Test
     fun safetyCarAndVirtualSafetyCarMessagesAreNormalisedToYellow() {
         val repository = TelemetryRepository()
 
