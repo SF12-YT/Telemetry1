@@ -13,9 +13,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
+import java.text.Normalizer
 import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -33,6 +37,159 @@ data class CircuitCorner(val number: Int, val x: Double, val y: Double)
 data class CircuitInfo(val corners: List<CircuitCorner>, val rotation: Double)
 
 data class SessionSectorTime(val driverNumber: Int, val sector1: Double?, val sector2: Double?, val sector3: Double?)
+
+data class RaceControlEvent(
+    val date: Instant,
+    val flag: String,
+    val scope: String,
+    val sector: Int?,
+    val driverNumber: Int?,
+    val category: String,
+    val message: String
+)
+
+data class TeamRadioEvent(
+    val date: Instant,
+    val driverNumber: Int,
+    val recordingUrl: String
+)
+
+data class TeamRadioLapMatch(
+    val event: TeamRadioEvent,
+    val lapNumber: Int,
+    val elapsedSeconds: Double
+)
+
+/**
+ * Maps absolute OpenF1 radio timestamps to the driver's archived lap timeline.
+ * A lap owns the interval from its start up to the next recorded lap start;
+ * the final lap uses its recorded duration as the interval boundary.
+ */
+internal fun mapTeamRadioEventsToLaps(
+    events: List<TeamRadioEvent>,
+    laps: List<F1Lap>
+): List<TeamRadioLapMatch> {
+    if (events.isEmpty() || laps.isEmpty()) return emptyList()
+    val orderedLaps = laps.sortedBy { it.dateStart }
+    return events.mapNotNull { event ->
+        val index = orderedLaps.indexOfLast { !it.dateStart.isAfter(event.date) }
+        if (index < 0) return@mapNotNull null
+        val lap = orderedLaps[index]
+        val startMillis = lap.dateStart.toEpochMilli()
+        val eventMillis = event.date.toEpochMilli()
+        val endMillis = orderedLaps.getOrNull(index + 1)?.dateStart?.toEpochMilli()
+            ?: startMillis + (lap.durationSeconds * 1000.0).toLong()
+        if (eventMillis >= endMillis || eventMillis < startMillis) return@mapNotNull null
+        TeamRadioLapMatch(
+            event = event,
+            lapNumber = lap.number,
+            elapsedSeconds = (eventMillis - startMillis) / 1000.0
+        )
+    }.sortedBy { it.event.date }
+}
+
+private data class OpenF1SessionMatch(
+    val sessionKey: Int,
+    val meetingName: String,
+    val sessionName: String
+)
+
+fun activeRaceControlFlag(
+    events: List<RaceControlEvent>,
+    playbackTime: Instant,
+    driverNumber: Int,
+    currentSector: Int,
+    defaultGreen: Boolean = false
+): RaceControlEvent? {
+    data class ScopeKey(val scope: String, val sector: Int? = null, val driver: Int? = null)
+    val states = LinkedHashMap<ScopeKey, RaceControlEvent>()
+    // Blue flags and black-and-white warnings are notifications, not persistent flag states.
+    val transientNotifications = ArrayList<RaceControlEvent>()
+    for (event in events.asSequence().filter { !it.date.isAfter(playbackTime) }.sortedBy { it.date }) {
+        val scope = event.scope.trim().uppercase()
+        val key = when (scope) {
+            "TRACK" -> ScopeKey("TRACK")
+            "SECTOR" -> ScopeKey("SECTOR", sector = event.sector)
+            "DRIVER" -> ScopeKey("DRIVER", driver = event.driverNumber)
+            else -> continue
+        }
+        if (event.flag.equals("BLUE", ignoreCase = true) ||
+            event.flag.equals("BLACK AND WHITE", ignoreCase = true)
+        ) {
+            transientNotifications += event
+            continue
+        }
+        if (event.flag.equals("CLEAR", ignoreCase = true)) {
+            when (scope) {
+                "TRACK" -> states.remove(ScopeKey("TRACK"))
+                "SECTOR" -> if (event.sector == null) {
+                    states.keys.filter { it.scope == "SECTOR" }.forEach { states.remove(it) }
+                } else states.remove(key)
+                "DRIVER" -> if (event.driverNumber == null) {
+                    states.keys.filter { it.scope == "DRIVER" }.forEach { states.remove(it) }
+                } else states.remove(key)
+            }
+        } else if (event.flag.isNotBlank()) {
+            states[key] = event
+        }
+    }
+
+    // Driver-scoped notifications only apply to the named driver. A track-scoped
+    // black-and-white warning is briefly visible to everyone, never latched as state.
+    val transientForPlayback = transientNotifications.lastOrNull { event ->
+        val visible = java.time.Duration.between(event.date, playbackTime).seconds in 0..BLUE_FLAG_VISIBLE_SECONDS
+        visible && when (event.scope.uppercase()) {
+            "DRIVER" -> event.driverNumber == driverNumber
+            "TRACK" -> event.flag.equals("BLACK AND WHITE", ignoreCase = true)
+            else -> false
+        }
+    }
+
+    fun priority(flag: String): Int = when (flag.uppercase()) {
+        "RED" -> 100
+        "DOUBLE YELLOW" -> 90
+        "SC", "VSC" -> 85
+        "YELLOW" -> 80
+        "BLACK AND WHITE" -> 70
+        "CHEQUERED", "CHECKERED" -> 110
+        "GREEN" -> 10
+        else -> 0
+    }
+    val applicable = states.values.filter { event ->
+        when (event.scope.uppercase()) {
+            "TRACK" -> true
+            // OpenF1's sector field is a marshal-sector ID (e.g. 7, 8, 9),
+            // not the lap timing sector (1, 2, 3). Until marshal-sector geometry
+            // is mapped to car position, show any active marshal-sector caution.
+            "SECTOR" -> true
+            "DRIVER" -> event.driverNumber == driverNumber
+            else -> false
+        }
+    }
+    val highestPriority = applicable.maxWithOrNull(
+        compareBy<RaceControlEvent> { priority(it.flag) }
+            .thenBy { when (it.scope.uppercase()) { "DRIVER" -> 3; "SECTOR" -> 2; else -> 1 } }
+            .thenBy { it.date }
+    )
+    // Notifications take precedence over green, but never over an active caution.
+    if (highestPriority != null && priority(highestPriority.flag) > priority("GREEN")) return highestPriority
+    if (transientForPlayback != null) return transientForPlayback
+    if (highestPriority != null) return highestPriority
+    return if (defaultGreen) RaceControlEvent(
+        date = playbackTime,
+        flag = "GREEN",
+        scope = "TRACK",
+        sector = null,
+        driverNumber = null,
+        category = "Default",
+        message = "Green flag (default while race is active)"
+    ) else highestPriority
+}
+
+private const val BLUE_FLAG_VISIBLE_SECONDS = 15L
+
+internal fun telemetrySampleDate(lapStart: Instant, lapElapsedSeconds: Double): Instant =
+    lapStart.plusMillis((lapElapsedSeconds * 1000.0).toLong())
 
 data class F1Session(
     val key: Int,
@@ -92,7 +249,9 @@ data class TelemetryPoint(
     // Experimental grip-envelope proxy; this is not measured pedal position.
     val brakingUtilisationPct: Double? = null,
     // Telemetry/model quality score, not a probability that the hydraulic pedal is pressed.
-    val brakingConfidencePct: Double? = null
+    val brakingConfidencePct: Double? = null,
+    // One-sigma speed-derived acceleration uncertainty in G; excludes coast-model and MGU-K uncertainty.
+    val brakingContributionUncertaintyG: Double? = null
 )
 
 /**
@@ -107,7 +266,16 @@ class TelemetryRepository {
         .callTimeout(45, TimeUnit.SECONDS)
         .build()
 
-    private val textCache = ConcurrentHashMap<String, String>()
+    private val textCache = object : LinkedHashMap<String, String>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > TEXT_CACHE_MAX_ENTRIES
+    }
+
+    private fun cachedText(url: String): String? = synchronized(textCache) { textCache[url] }
+
+    private fun cacheText(url: String, body: String) {
+        synchronized(textCache) { textCache[url] = body }
+    }
     private val meetingsByKey = ConcurrentHashMap<Int, Meeting>()
     private val sessionsByKey = ConcurrentHashMap<Int, F1Session>()
     private val driversBySession = ConcurrentHashMap<Int, List<F1Driver>>()
@@ -259,6 +427,149 @@ class TelemetryRepository {
         }
     }
 
+    suspend fun getRaceControlEvents(meeting: Meeting, session: F1Session): List<RaceControlEvent> {
+        if (session.year < 2023) return emptyList()
+
+        val sessionName = session.name.trim()
+        val expectedMeeting = normaliseMeetingName(meeting.name)
+
+        // OpenF1 /sessions rows expose meeting_key, not meeting_name.
+        // Resolve the meeting name through /meetings first, then select its session by key.
+        val meetingsUrl = "https://api.openf1.org/v1/meetings?year=${session.year}"
+        val meetingRows = JSONArray(fetchText(meetingsUrl))
+        var apiMeetingKey: Int? = null
+        for (i in 0 until meetingRows.length()) {
+            val row = meetingRows.optJSONObject(i) ?: continue
+            val apiMeetingName = normaliseMeetingName(row.optString("meeting_name", ""))
+            if (apiMeetingName.isBlank() ||
+                !(apiMeetingName == expectedMeeting ||
+                    apiMeetingName.contains(expectedMeeting) ||
+                    expectedMeeting.contains(apiMeetingName))
+            ) continue
+            val key = row.optInt("meeting_key", -1)
+            if (key > 0) {
+                apiMeetingKey = key
+                break
+            }
+        }
+        val resolvedMeetingKey = apiMeetingKey ?: return emptyList()
+
+        val sessionsUrl = "https://api.openf1.org/v1/sessions?meeting_key=${resolvedMeetingKey}&session_name=${URLEncoder.encode(sessionName, StandardCharsets.UTF_8.name())}"
+        val sessionRows = JSONArray(fetchText(sessionsUrl))
+        val sessionKey = buildList {
+            for (i in 0 until sessionRows.length()) {
+                val row = sessionRows.optJSONObject(i) ?: continue
+                if (!row.optString("session_name", "").equals(sessionName, ignoreCase = true)) continue
+                val key = row.optInt("session_key", -1)
+                if (key > 0) add(key)
+            }
+        }.firstOrNull() ?: return emptyList()
+
+        val eventsUrl = "https://api.openf1.org/v1/race_control?session_key=${sessionKey}"
+        val rows = JSONArray(fetchText(eventsUrl))
+        return buildList {
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val date = row.text("date")?.let(::parseInstant) ?: continue
+                val rawFlag = row.text("flag").orEmpty().uppercase().trim()
+                val category = row.text("category").orEmpty().trim()
+                val message = row.text("message").orEmpty().trim()
+                val rawScope = row.text("scope").orEmpty().uppercase().trim()
+                val inferredFlag = inferRaceControlFlag(rawFlag, category, message) ?: continue
+                val scope = rawScope.takeIf { it in setOf("TRACK", "SECTOR", "DRIVER") }
+                    ?: if (inferredFlag != "BLUE") "TRACK" else continue
+                val driver = row.optInt("driver_number", -1).takeIf { it > 0 }
+                val sector = parseRaceControlSector(row.optInt("sector", -1))
+                if (scope == "DRIVER" && driver == null) continue
+                if (scope == "SECTOR" && sector == null) continue
+                add(
+                    RaceControlEvent(
+                        date = date,
+                        flag = inferredFlag,
+                        scope = scope,
+                        sector = sector,
+                        driverNumber = driver,
+                        category = category,
+                        message = message
+                    )
+                )
+            }
+        }.sortedBy { it.date }
+    }
+
+    suspend fun getTeamRadioEvents(meeting: Meeting, session: F1Session): List<TeamRadioEvent> {
+        if (session.year < 2023) return emptyList()
+
+        val expectedMeeting = normaliseMeetingName(meeting.name)
+        val meetingRows = JSONArray(fetchText("https://api.openf1.org/v1/meetings?year=${session.year}"))
+        val apiMeetingKey = (0 until meetingRows.length()).mapNotNull { index ->
+            val row = meetingRows.optJSONObject(index) ?: return@mapNotNull null
+            val name = normaliseMeetingName(row.optString("meeting_name", ""))
+            if (name.isBlank() || !(name == expectedMeeting || name.contains(expectedMeeting) || expectedMeeting.contains(name))) null
+            else row.optInt("meeting_key", -1).takeIf { it > 0 }
+        }.firstOrNull() ?: return emptyList()
+
+        val sessionName = URLEncoder.encode(session.name.trim(), StandardCharsets.UTF_8.name())
+        val sessionRows = JSONArray(fetchText("https://api.openf1.org/v1/sessions?meeting_key=$apiMeetingKey&session_name=$sessionName"))
+        val apiSessionKey = (0 until sessionRows.length()).mapNotNull { index ->
+            val row = sessionRows.optJSONObject(index) ?: return@mapNotNull null
+            if (!row.optString("session_name", "").equals(session.name.trim(), ignoreCase = true)) null
+            else row.optInt("session_key", -1).takeIf { it > 0 }
+        }.firstOrNull() ?: return emptyList()
+
+        val rows = JSONArray(fetchText("https://api.openf1.org/v1/team_radio?session_key=$apiSessionKey"))
+        return buildList {
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val date = row.text("date")?.let(::parseInstant) ?: continue
+                val driverNumber = row.optInt("driver_number", -1).takeIf { it > 0 } ?: continue
+                val recordingUrl = row.text("recording_url") ?: continue
+                if (!recordingUrl.startsWith("https://")) continue
+                add(TeamRadioEvent(date, driverNumber, recordingUrl))
+            }
+        }.sortedBy { it.date }
+    }
+
+    internal fun parseRaceControlSector(value: Int): Int? = value.takeIf { it > 0 }
+
+    internal fun inferRaceControlFlag(flag: String, category: String, message: String): String? {
+        val rawFlag = flag.uppercase().trim()
+        val categoryText = category.uppercase().replace(Regex("[^A-Z]"), "")
+        val text = "$category $message".uppercase()
+        // OpenF1 can provide a generic YELLOW flag alongside SafetyCar metadata,
+        // or explicit SC/VSC values. Preserve the intervention type for the UI.
+        when {
+            "VIRTUAL SAFETY CAR" in text || Regex("\\bVSC\\b").containsMatchIn(text) ||
+                rawFlag in setOf("VSC", "VIRTUAL SAFETY CAR") -> return "VSC"
+            "SAFETY CAR" in text || rawFlag in setOf("SC", "SAFETY CAR") ||
+                (categoryText == "SAFETYCAR" && "DEPLOY" in text) -> return "SC"
+        }
+        if (rawFlag.isNotBlank()) {
+            return when (rawFlag) {
+                "CHEQUERED", "CHECKERED" -> "CHEQUERED"
+                "DOUBLE YELLOW" -> "DOUBLE YELLOW"
+                "BLACK AND WHITE" -> "BLACK AND WHITE"
+                else -> rawFlag
+            }
+        }
+        return when {
+            "CHEQUERED" in text || "CHECKERED" in text -> "CHEQUERED"
+            "BLACK AND WHITE" in text -> "BLACK AND WHITE"
+            "DOUBLE YELLOW" in text -> "DOUBLE YELLOW"
+            "YELLOW FLAG" in text -> "YELLOW"
+            "RED FLAG" in text -> "RED"
+            "BLUE FLAG" in text -> "BLUE"
+            "GREEN FLAG" in text || "TRACK CLEAR" in text -> "GREEN"
+            else -> null
+        }
+    }
+
+    private fun normaliseMeetingName(value: String): String =
+        Normalizer.normalize(value, Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
+            .lowercase()
+            .replace(Regex("[^a-z0-9]"), "")
+
     suspend fun getCircuitInfo(url: String?): CircuitInfo? = withContext(Dispatchers.IO) {
         if (url.isNullOrBlank()) return@withContext null
         try {
@@ -359,13 +670,12 @@ class TelemetryRepository {
                 val elapsed = times.numberAt(i) ?: continue
                 add(
                     TelemetryPoint(
-                        // TracingInsights telemetry "time" is session-relative
-                        // (FastF1 Telemetry.Time), not lap-relative. Convert it
-                        // back to an offset from this lap's actual start before
-                        // adding it to LapStartDate. Without this subtraction,
-                        // each driver's map position is shifted by their session
-                        // clock and drivers appear at unrelated places on track.
-                        date = lap.dateStart.plusMillis(((elapsed - lap.sessionStartSeconds) * 1000.0).toLong()),
+                        // Each per-lap telemetry file stores time relative to
+                        // the start of that lap (0..lap duration). The separate
+                        // laptimes table's sesT field is session-relative and must
+                        // not be subtracted here; doing so shifts telemetry hours
+                        // before the lap and prevents race-control events aligning.
+                        date = telemetrySampleDate(lap.dateStart, elapsed),
                         speed = speed?.numberAt(i) ?: 0.0,
                         rpm = (rpm?.numberAt(i) ?: 0.0).toInt(),
                         gear = (gear?.numberAt(i) ?: 0.0).toInt(),
@@ -430,7 +740,7 @@ class TelemetryRepository {
     }
 
     private fun fetchTextBlocking(url: String): String {
-        textCache[url]?.let { return it }
+        cachedText(url)?.let { return it }
         val candidates = if (url.startsWith("https://cdn.jsdelivr.net/gh/TracingInsights/")) {
             listOf(url, url.replace("https://cdn.jsdelivr.net/gh/TracingInsights/", "https://raw.githubusercontent.com/TracingInsights/").replace("@main/", "/main/"))
         } else listOf(url)
@@ -447,7 +757,7 @@ class TelemetryRepository {
                 client.newCall(request).execute().use { response ->
                     val body = response.body?.string().orEmpty()
                     if (!response.isSuccessful) throw IOException("Data source returned HTTP ${response.code}: ${candidate.substringBefore('?')}")
-                    textCache[url] = body
+                    cacheText(url, body)
                     return body
                 }
             } catch (exception: Exception) {
@@ -457,10 +767,20 @@ class TelemetryRepository {
         throw IOException(lastError?.message ?: "Could not download historical session data.")
     }
 
-    private fun parseInstant(value: String): Instant? = try {
+    private companion object { const val TEXT_CACHE_MAX_ENTRIES = 128 }
+
+    internal fun parseInstant(value: String): Instant? = try {
         Instant.parse(value)
     } catch (_: Exception) {
-        try { OffsetDateTime.parse(value).toInstant() } catch (_: Exception) { null }
+        try {
+            OffsetDateTime.parse(value).toInstant()
+        } catch (_: Exception) {
+            // TracingInsights laptimes.json stores lSD as timezone-free ISO
+            // timestamps. These are UTC (they align with OpenF1 race-control
+            // dates), so interpret them as UTC rather than falling back to
+            // session-relative seconds near the Unix epoch.
+            try { LocalDateTime.parse(value).toInstant(ZoneOffset.UTC) } catch (_: Exception) { null }
+        }
     }
 
     private fun JSONObject.text(key: String): String? {

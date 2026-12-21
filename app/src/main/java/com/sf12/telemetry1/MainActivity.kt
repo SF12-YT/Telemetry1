@@ -1,6 +1,9 @@
 package com.sf12.telemetry1
 
 import android.os.Bundle
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.unit.IntOffset
@@ -41,6 +44,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -58,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -66,7 +71,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
 import com.sf12.telemetry1.data.BrakeCalibration
+import com.sf12.telemetry1.data.BrakingPostLoadPipelineV398
+import com.sf12.telemetry1.data.CachedCalibrationEntryV398
+import com.sf12.telemetry1.data.CalibrationScopeKeyV398
+import com.sf12.telemetry1.data.LapTelemetryInputV398
 import com.sf12.telemetry1.data.Telemetry1BrakingEstimator
 import com.sf12.telemetry1.data.F1Driver
 import com.sf12.telemetry1.R
@@ -78,10 +88,18 @@ import com.sf12.telemetry1.data.CircuitInfo
 import com.sf12.telemetry1.data.SessionSectorTime
 import com.sf12.telemetry1.data.TelemetryRepository
 import com.sf12.telemetry1.data.TelemetryPoint
+import com.sf12.telemetry1.data.RaceControlEvent
+import com.sf12.telemetry1.data.TeamRadioEvent
+import com.sf12.telemetry1.data.mapTeamRadioEventsToLaps
+import com.sf12.telemetry1.data.activeRaceControlFlag
 import java.security.KeyStore
+import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
@@ -152,7 +170,8 @@ private enum class TelemetryMetric(
     RPM("RPM", "rpm", Color(0xFFB58BFF)),
     LONGITUDINAL_G("Long G", "G", Color(0xFFFF9B55)),
     LATERAL_G("Lat G", "G", Color(0xFF62C4FF)),
-    BRAKING_CONFIDENCE("Confidence", "%", Color(0xFFFFD166))
+    BRAKING_CONFIDENCE("Confidence", "%", Color(0xFFFFD166)),
+    BRAKING_UNCERTAINTY("RTS σ", "G", Color(0xFF9B8CFF))
 }
 
 private data class MetricSeries(
@@ -188,6 +207,8 @@ private fun tCamDotColor(value: String): Color {
 private fun Telemetry1App() {
     val repository = remember { TelemetryRepository() }
     val brakeEstimator = remember { Telemetry1BrakingEstimator() }
+    val postLoadBrakingPipeline = remember { BrakingPostLoadPipelineV398(brakeEstimator) }
+    var brakeCalibrationEntry by remember { mutableStateOf<CachedCalibrationEntryV398?>(null) }
     var brakeCalibration by remember { mutableStateOf(BrakeCalibration.fallback()) }
     var brakeCalibrationBusy by remember { mutableStateOf(false) }
     var selectedYear by remember { mutableIntStateOf(2025) }
@@ -201,6 +222,14 @@ private fun Telemetry1App() {
     var laps by remember { mutableStateOf(emptyList<F1Lap>()) }
     var selectedLap by remember { mutableStateOf<F1Lap?>(null) }
     var telemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
+    var raceControlEvents by remember { mutableStateOf(emptyList<RaceControlEvent>()) }
+    var teamRadioEvents by remember { mutableStateOf(emptyList<TeamRadioEvent>()) }
+    val radioLapCounts = remember(laps, teamRadioEvents, selectedDriver?.number) {
+        mapTeamRadioEventsToLaps(
+            teamRadioEvents.filter { it.driverNumber == selectedDriver?.number },
+            laps
+        ).groupingBy { it.lapNumber }.eachCount()
+    }
     var selectedMetrics by remember { mutableStateOf(setOf(TelemetryMetric.SPEED)) }
     var gridTelemetry by remember { mutableStateOf(emptyList<GridDriverTelemetry>()) }
     var gridLoading by remember { mutableStateOf(false) }
@@ -212,6 +241,27 @@ private fun Telemetry1App() {
     var playbackOffsets by remember { mutableStateOf(emptyList<Long>()) }
     var isPlaying by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableStateOf(1.0f) }
+    val context = LocalContext.current
+    val radioPlayer = remember { MediaPlayer() }
+    var radioPrepared by remember { mutableStateOf(false) }
+    var previousRadioPlaybackTime by remember { mutableStateOf<Instant?>(null) }
+    val radioPlaybackActive by rememberUpdatedState(isPlaying)
+    val radioPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+    val latestRadioPlaybackTime by rememberUpdatedState(telemetry.getOrNull(playbackIndex)?.date)
+    DisposableEffect(radioPlayer) {
+        radioPlayer.setOnCompletionListener { player ->
+            radioPrepared = false
+            try { player.reset() } catch (_: Exception) { }
+        }
+        radioPlayer.setOnErrorListener { player, _, _ ->
+            radioPrepared = false
+            try { player.reset() } catch (_: Exception) { }
+            true
+        }
+        onDispose {
+            try { radioPlayer.release() } catch (_: Exception) { }
+        }
+    }
     var autoplayNextLap by remember { mutableStateOf(false) }
     var prefetchedLapNumber by remember { mutableIntStateOf(-1) }
     var prefetchedTelemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
@@ -233,6 +283,7 @@ private fun Telemetry1App() {
     val latestPrefetchedTelemetry by rememberUpdatedState(prefetchedTelemetry)
     val latestPrefetchedPlaybackOffsets by rememberUpdatedState(prefetchedPlaybackOffsets)
 
+    var lapTelemetryRequestToken by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var loadingLabel by remember { mutableStateOf("Loading season…") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -285,6 +336,28 @@ private fun Telemetry1App() {
             error = exception.message ?: "Could not load sessions."
         } finally {
             loading = false
+        }
+    }
+
+    LaunchedEffect(selectedMeeting?.key, selectedSession?.key) {
+        raceControlEvents = emptyList()
+        teamRadioEvents = emptyList()
+        val meeting = selectedMeeting ?: return@LaunchedEffect
+        val session = selectedSession ?: return@LaunchedEffect
+        try {
+            coroutineScope {
+                val flagsRequest = async { repository.getRaceControlEvents(meeting, session) }
+                val radioRequest = async {
+                    try { repository.getTeamRadioEvents(meeting, session) } catch (_: Exception) { emptyList() }
+                }
+                raceControlEvents = flagsRequest.await()
+                teamRadioEvents = radioRequest.await()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Both feeds are supplementary; telemetry playback remains usable if either is unavailable.
+            teamRadioEvents = emptyList()
         }
     }
 
@@ -391,11 +464,13 @@ private fun Telemetry1App() {
         val session = selectedSession
         val driver = selectedDriver
         if (session == null || driver == null || laps.isEmpty()) {
+            brakeCalibrationEntry = null
             brakeCalibration = BrakeCalibration.fallback()
             brakeCalibrationBusy = false
             return@LaunchedEffect
         }
 
+        brakeCalibrationEntry = null
         brakeCalibration = BrakeCalibration.fallback()
         brakeCalibrationBusy = true
         try {
@@ -410,28 +485,76 @@ private fun Telemetry1App() {
                     }
                 }.awaitAll()
             }
-            brakeCalibration = withContext(Dispatchers.Default) {
-                brakeEstimator.fitSessionCoastdown(sessionSamples)
+            val resolvedEntry = withContext(Dispatchers.Default) {
+                postLoadBrakingPipeline.resolveCalibration(
+                    scope = CalibrationScopeKeyV398(
+                        driverId = driver.number.toString(),
+                        sessionId = session.key.toString(),
+                        stintId = "SESSION_ALL",
+                        coastInputsDigest = ""
+                    ),
+                    coastInputs = sessionSamples
+                ) {
+                    brakeEstimator.fitSessionCoastdownRts(sessionSamples)
+                }
             }
+            brakeCalibrationEntry = resolvedEntry
+            brakeCalibration = resolvedEntry.calibration
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
+            brakeCalibrationEntry = null
             brakeCalibration = BrakeCalibration.fallback()
         } finally {
             brakeCalibrationBusy = false
         }
     }
 
-    // Recalculate derived channels when a new lap or calibration is installed.
-    // The raw brake switch and provider samples remain unchanged.
+    // Resolve calibration first, then use the provenance-aware post-load cache.
+    // Raw provider samples remain untouched and playback never runs estimation.
     LaunchedEffect(
-        telemetry.size,
+        telemetry,
         selectedSession?.key,
         selectedDriver?.number,
         selectedLap?.number,
+        brakeCalibrationEntry,
         brakeCalibration
     ) {
-        if (telemetry.isNotEmpty()) {
-            telemetry = withContext(Dispatchers.Default) {
-                brakeEstimator.estimateLap(telemetry, brakeCalibration)
+        val session = selectedSession
+        val driver = selectedDriver
+        val lap = selectedLap
+        if (telemetry.isNotEmpty() && session != null && driver != null && lap != null) {
+            val sourceTelemetry = telemetry
+            val cached = withContext(Dispatchers.Default) {
+                val calibrationEntry = brakeCalibrationEntry
+                    ?: postLoadBrakingPipeline.resolveCalibration(
+                        scope = CalibrationScopeKeyV398(
+                            driverId = driver.number.toString(),
+                            sessionId = session.key.toString(),
+                            stintId = "SESSION_ALL",
+                            coastInputsDigest = ""
+                        ),
+                        coastInputs = emptyList()
+                    ) {
+                        brakeCalibration
+                    }
+                postLoadBrakingPipeline.estimateLap(
+                    LapTelemetryInputV398(
+                        driverId = driver.number.toString(),
+                        sessionId = session.key.toString(),
+                        lapId = lap.number.toString(),
+                        samples = sourceTelemetry
+                    ),
+                    calibrationEntry
+                )
+            }
+            currentCoroutineContext().ensureActive()
+            if (selectedSession?.key == session.key &&
+                selectedDriver?.number == driver.number &&
+                selectedLap?.number == lap.number &&
+                telemetry === sourceTelemetry
+            ) {
+                telemetry = cached.samples
             }
         }
     }
@@ -469,6 +592,75 @@ private fun Telemetry1App() {
             playbackPosition = 0f
             playbackIndex = 0
             isPlaying = false
+        }
+    }
+
+    // Team radio follows the absolute session timestamps of the selected lap.
+    // A clip starts automatically when playback crosses its recorded timestamp.
+    LaunchedEffect(selectedSession?.key, selectedDriver?.number, selectedLap?.number, telemetry) {
+        previousRadioPlaybackTime = telemetry.firstOrNull()?.date
+        radioPrepared = false
+        try { radioPlayer.reset() } catch (_: Exception) { }
+    }
+
+    LaunchedEffect(isPlaying, playbackIndex, telemetry, teamRadioEvents, selectedDriver?.number, playbackSpeed) {
+        if (telemetry.isEmpty() || playbackIndex !in telemetry.indices) return@LaunchedEffect
+        val currentTime = telemetry[playbackIndex].date
+        val previousTime = previousRadioPlaybackTime
+        if (!isPlaying) {
+            previousRadioPlaybackTime = currentTime
+            if (radioPlayer.isPlaying) {
+                try { radioPlayer.pause() } catch (_: Exception) { }
+            }
+            return@LaunchedEffect
+        }
+
+        if (previousTime != null && currentTime.isAfter(previousTime)) {
+            val nextRadio = teamRadioEvents
+                .asSequence()
+                .filter { it.driverNumber == selectedDriver?.number }
+                .filter { it.date.isAfter(previousTime) && !it.date.isAfter(currentTime) }
+                .firstOrNull()
+            if (nextRadio != null) {
+                radioPrepared = false
+                try {
+                    radioPlayer.reset()
+                    radioPlayer.setDataSource(context, Uri.parse(nextRadio.recordingUrl))
+                    radioPlayer.setOnPreparedListener { player ->
+                        radioPrepared = true
+                        try {
+                            player.playbackParams = PlaybackParams().setSpeed(radioPlaybackSpeed.coerceIn(0.5f, 4f))
+                            // Preparing a remote MP3 takes time. Seek into the clip by the
+                            // telemetry time elapsed since its event timestamp so audio
+                            // remains aligned instead of starting late.
+                            val now = latestRadioPlaybackTime
+                            val elapsedMs = now?.let {
+                                java.time.Duration.between(nextRadio.date, it).toMillis().coerceAtLeast(0L)
+                            } ?: 0L
+                            if (elapsedMs >= player.duration.toLong()) {
+                                radioPrepared = false
+                                player.reset()
+                            } else {
+                                if (elapsedMs > 0L) player.seekTo(elapsedMs.toInt())
+                                if (radioPlaybackActive) player.start()
+                            }
+                        } catch (_: Exception) { }
+                    }
+                    radioPlayer.prepareAsync()
+                } catch (_: Exception) {
+                    radioPrepared = false
+                    try { radioPlayer.reset() } catch (_: Exception) { }
+                }
+            }
+        }
+        previousRadioPlaybackTime = currentTime
+        // Resume a clip that was paused, or finished preparing while playback
+        // was paused, even when the telemetry sample itself has not advanced.
+        if (isPlaying && radioPrepared && !radioPlayer.isPlaying) {
+            try { radioPlayer.start() } catch (_: Exception) { }
+        }
+        if (radioPrepared && radioPlayer.isPlaying) {
+            try { radioPlayer.playbackParams = PlaybackParams().setSpeed(playbackSpeed.coerceIn(0.5f, 4f)) } catch (_: Exception) { }
         }
     }
 
@@ -547,6 +739,7 @@ private fun Telemetry1App() {
     }
 
     LaunchedEffect(selectedSession?.key, selectedDriver?.number, selectedLap?.number) {
+        val requestToken = ++lapTelemetryRequestToken
         val session = selectedSession ?: return@LaunchedEffect
         val driver = selectedDriver ?: return@LaunchedEffect
         val lap = selectedLap ?: return@LaunchedEffect
@@ -562,12 +755,25 @@ private fun Telemetry1App() {
             prefetchedLapNumber = -1
         }
         try {
-            if (telemetry.isEmpty()) telemetry = repository.getTelemetry(session.key, driver.number, lap)
-            if (telemetry.isEmpty()) error = "No car telemetry samples were returned for this lap."
+            val loaded = if (readyTelemetry.isNotEmpty()) readyTelemetry
+                else repository.getTelemetry(session.key, driver.number, lap)
+            currentCoroutineContext().ensureActive()
+            if (requestToken == lapTelemetryRequestToken &&
+                selectedSession?.key == session.key &&
+                selectedDriver?.number == driver.number &&
+                selectedLap?.number == lap.number
+            ) {
+                telemetry = loaded
+                if (loaded.isEmpty()) error = "No car telemetry samples were returned for this lap."
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (exception: Exception) {
-            error = exception.message ?: "Could not load lap telemetry."
+            if (requestToken == lapTelemetryRequestToken) {
+                error = exception.message ?: "Could not load lap telemetry."
+            }
         } finally {
-            loading = false
+            if (requestToken == lapTelemetryRequestToken) loading = false
         }
     }
 
@@ -752,6 +958,9 @@ private fun Telemetry1App() {
                 driver = selectedDriver,
                 lap = selectedLap,
                 benchmarks = sectorBenchmarks,
+                raceControlEvents = raceControlEvents,
+                isRaceSession = selectedSession?.name?.uppercase() == "RACE" ||
+                    selectedSession?.name?.uppercase() == "SPRINT",
                 elapsedSeconds = run {
                     val p = playbackPosition.coerceIn(0f, telemetry.lastIndex.toFloat())
                     val lo = p.toInt()
@@ -784,7 +993,7 @@ private fun Telemetry1App() {
                 item { ChoiceField("Grand Prix", selectedMeeting?.name ?: "Loading…", meetings, { it.name }) { selectedMeeting = it } }
                 item { ChoiceField("Session", selectedSession?.name ?: "Select session", sessions, { it.name }) { selectedSession = it } }
                 item { ChoiceField("Driver", selectedDriver?.let { "${it.acronym} · ${it.teamName}" } ?: "Select driver", drivers, { "${it.acronym} · ${it.teamName}" }) { selectedDriver = it; drawerOpen = false } }
-                item { ChoiceField("Lap", selectedLap?.let { formatLap(it) } ?: "Select lap", laps, { formatLap(it) }) { selectedLap = it; drawerOpen = false } }
+                item { ChoiceField("Lap", selectedLap?.let { formatLap(it, radioLapCounts[it.number] ?: 0) } ?: "Select lap", laps, { formatLap(it, radioLapCounts[it.number] ?: 0) }) { selectedLap = it; drawerOpen = false } }
 
             }
         }
@@ -1020,6 +1229,7 @@ private fun MetricChart(
                     TelemetryMetric.LONGITUDINAL_G -> point.accelerationX?.div(9.80665) ?: 0.0
                     TelemetryMetric.LATERAL_G -> point.accelerationY?.div(9.80665) ?: 0.0
                     TelemetryMetric.BRAKING_CONFIDENCE -> point.brakingConfidencePct ?: 0.0
+                    TelemetryMetric.BRAKING_UNCERTAINTY -> point.brakingContributionUncertaintyG ?: 0.0
                 }
             }
             val maximum = when (metric) {
@@ -1032,7 +1242,8 @@ private fun MetricChart(
                 TelemetryMetric.BRAKE_STATE,
                 TelemetryMetric.RESIDUAL_DECELERATION,
                 TelemetryMetric.BRAKING_UTILISATION,
-                TelemetryMetric.BRAKING_CONFIDENCE
+                TelemetryMetric.BRAKING_CONFIDENCE,
+                TelemetryMetric.BRAKING_UNCERTAINTY
             )
             MetricSeries(
                 metric,
@@ -1379,6 +1590,8 @@ private fun BottomTelemetryDock(
     driver: F1Driver?,
     lap: F1Lap?,
     benchmarks: SectorBenchmarks,
+    raceControlEvents: List<RaceControlEvent>,
+    isRaceSession: Boolean,
     elapsedSeconds: Double,
     modifier: Modifier = Modifier
 ) {
@@ -1422,6 +1635,16 @@ private fun BottomTelemetryDock(
             else -> "—"
         }
     }
+    val playbackInstant = a.date.plusMillis(
+        ((b.date.toEpochMilli() - a.date.toEpochMilli()) * fraction).toLong()
+    )
+    val activeFlag = activeRaceControlFlag(
+        events = raceControlEvents,
+        playbackTime = playbackInstant,
+        driverNumber = driver?.number ?: -1,
+        currentSector = activeSector + 1,
+        defaultGreen = isRaceSession
+    )
     val sectorColour = (0..2).map { index ->
         val value = sectorValues[index]
         when {
@@ -1443,19 +1666,24 @@ private fun BottomTelemetryDock(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.weight(1.15f)) {
                     Text(driver?.acronym ?: "DRIVER", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
                     Text("LAP ${lap?.number ?: "—"}  ·  ${driver?.teamName.orEmpty()}", color = TextMuted, fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                RaceFlagBadge(
+                    flag = activeFlag?.flag,
+                    vscEnding = activeFlag?.flag.equals("VSC", ignoreCase = true) &&
+                        activeFlag?.message?.contains("ENDING", ignoreCase = true) == true
+                )
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.weight(0.8f)) {
                     Text("${speed.roundToInt()}", color = Color(0xFFFF5A60), fontSize = 27.sp, fontWeight = FontWeight.Black)
                     Text("KM/H", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.weight(0.65f)) {
                     Text(if (gear > 0) "$gear" else "N", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Black)
                     Text("GEAR", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 }
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.weight(0.9f)) {
                     Text(compactNumber(rpm), color = Color(0xFF78B4FF), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
                     Text("RPM", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 }
@@ -1523,6 +1751,80 @@ private fun BottomTelemetryDock(
     }
 }
 
+@Composable
+private fun RaceFlagBadge(flag: String?, vscEnding: Boolean = false) {
+    val normalized = flag?.uppercase()?.trim()
+    if (normalized !in setOf("RED", "YELLOW", "DOUBLE YELLOW", "GREEN", "CHEQUERED", "CHECKERED", "BLACK AND WHITE", "BLUE", "SC", "VSC")) return
+
+    val pulseTransition = rememberInfiniteTransition(label = "yellow-flag-pulse")
+    val yellowPulseAlpha by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.58f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_600),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "yellow-flag-alpha"
+    )
+    val isSafetyCar = normalized == "SC" || normalized == "VSC"
+    val shouldPulse = normalized == "YELLOW" || normalized == "DOUBLE YELLOW" || isSafetyCar
+    Box(
+        modifier = Modifier
+            .size(width = if (isSafetyCar) 36.dp else 27.dp, height = 22.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(Color(0xFF202631))
+            .then(if (shouldPulse) Modifier.graphicsLayer { alpha = yellowPulseAlpha } else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        when (normalized) {
+            "RED" -> Box(Modifier.fillMaxSize().background(Color(0xFFD92D20)))
+            "YELLOW" -> Box(Modifier.fillMaxSize().background(Color(0xFFFACC15)))
+            "SC", "VSC" -> Box(
+                Modifier.fillMaxSize().background(Color(0xFFFACC15)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(normalized, color = Color(0xFF302600), fontSize = 8.sp, fontWeight = FontWeight.Black)
+                    if (normalized == "VSC" && vscEnding) {
+                        Text(
+                            "ENDING",
+                            color = Color(0xFF302600),
+                            fontSize = 4.sp,
+                            lineHeight = 4.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+            "DOUBLE YELLOW" -> Row(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFFFD84D)))
+                Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFE8B923)))
+            }
+            "GREEN" -> Box(Modifier.fillMaxSize().background(Color(0xFF16A34A)))
+            "BLUE" -> Box(Modifier.fillMaxSize().background(Color(0xFF2563EB)))
+            "BLACK AND WHITE" -> Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxWidth().background(Color.White))
+                Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF111827)))
+            }
+            "CHEQUERED", "CHECKERED" -> Canvas(Modifier.fillMaxSize()) {
+                val cell = size.width / 4f
+                for (row in 0 until 4) {
+                    for (column in 0 until 4) {
+                        drawRect(
+                            color = if ((row + column) % 2 == 0) Color.White else Color(0xFF111827),
+                            topLeft = androidx.compose.ui.geometry.Offset(column * cell, row * cell),
+                            size = androidx.compose.ui.geometry.Size(cell, cell)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 private fun positionAtTimestamp(points: List<TelemetryPoint>, timestampMillis: Long): Pair<Double, Double>? {
     if (points.isEmpty()) return null
     val search = points.binarySearch { it.date.toEpochMilli().compareTo(timestampMillis) }
@@ -1572,8 +1874,9 @@ private fun buildPlaybackOffsets(points: List<TelemetryPoint>): List<Long> {
     return points.map { ((it.date.toEpochMilli() - origin).coerceAtLeast(0L)) * 1_000_000L }
 }
 
-private fun formatLap(lap: F1Lap): String {
-    return "Lap ${lap.number} · ${formatLapTime(lap.durationSeconds)}"
+private fun formatLap(lap: F1Lap, radioCount: Int = 0): String {
+    val radioLabel = if (radioCount > 0) " · RADIO $radioCount" else ""
+    return "Lap ${lap.number} · ${formatLapTime(lap.durationSeconds)}$radioLabel"
 }
 
 private fun formatLapTime(seconds: Double): String {
@@ -1596,5 +1899,6 @@ private fun formatMetric(value: Double, metric: TelemetryMetric): String {
         TelemetryMetric.RPM -> "${compactNumber(value.roundToInt())} ${metric.unit}"
         TelemetryMetric.LONGITUDINAL_G, TelemetryMetric.LATERAL_G -> String.format(Locale.US, "%.2f G", value)
         TelemetryMetric.BRAKING_CONFIDENCE -> String.format(Locale.US, "%.0f%%", value)
+        TelemetryMetric.BRAKING_UNCERTAINTY -> String.format(Locale.US, "%.2f G", value)
     }
 }
