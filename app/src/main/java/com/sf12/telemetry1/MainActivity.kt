@@ -147,8 +147,8 @@ class MainActivity : ComponentActivity() {
             val baseDensity = LocalDensity.current
             CompositionLocalProvider(
                 LocalDensity provides Density(
-                    density = baseDensity.density * 0.94f,
-                    fontScale = baseDensity.fontScale * 0.94f
+                    density = baseDensity.density * 0.90f,
+                    fontScale = baseDensity.fontScale * 0.90f
                 )
             ) {
                 MaterialTheme(colorScheme = TelemetryColors) {
@@ -1262,24 +1262,24 @@ private fun SharedPlaybackBar(
     val total = (points.last().date.toEpochMilli() - points.first().date.toEpochMilli()).coerceAtLeast(1L)
     Surface(color = Color(0xFF10151D), tonalElevation = 5.dp) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             Slider(
                 value = bounded,
                 onValueChange = onPositionChange,
                 valueRange = 0f..points.lastIndex.toFloat(),
-                modifier = Modifier.fillMaxWidth().height(24.dp)
+                modifier = Modifier.fillMaxWidth().height(20.dp)
             )
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(String.format(Locale.US, "%.1fs", elapsed / 1000.0), color = TextMuted, fontSize = 9.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("↺", color = TextPrimary, fontSize = 17.sp, modifier = Modifier.clickable(onClick = onRestart).padding(horizontal = 5.dp))
-                    Text(if (playing) "Ⅱ" else "▶", color = RacingRed, fontSize = 18.sp, fontWeight = FontWeight.Black, modifier = Modifier.clickable(onClick = onPlayPause).padding(horizontal = 5.dp))
+                Text(String.format(Locale.US, "%.1fs", elapsed / 1000.0), color = TextMuted, fontSize = 8.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("↺", color = TextPrimary, fontSize = 15.sp, modifier = Modifier.clickable(onClick = onRestart).padding(horizontal = 3.dp))
+                    Text(if (playing) "Ⅱ" else "▶", color = RacingRed, fontSize = 16.sp, fontWeight = FontWeight.Black, modifier = Modifier.clickable(onClick = onPlayPause).padding(horizontal = 5.dp))
                 }
                 Text(String.format(Locale.US, "%.1fs", total / 1000.0), color = TextMuted, fontSize = 9.sp)
             }
@@ -1293,7 +1293,7 @@ private fun WheelDisplayCell(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
-    valueSize: Float = 3.5f,
+    valueSize: Float = 5.5f,
     valueColor: Color = Color(0xFFF1F3F5),
     labelColor: Color = Color(0xFFB9C2CC),
     boldValue: Boolean = true
@@ -1309,8 +1309,8 @@ private fun WheelDisplayCell(
             Text(
                 label,
                 color = labelColor,
-                fontSize = 3.2.sp,
-                lineHeight = 2.5.sp,
+                fontSize = 4.2.sp,
+                lineHeight = 4.0.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 softWrap = false
@@ -1418,7 +1418,7 @@ private fun RedBullSteeringWheelPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val imageAspect = 1914f / 842f
-                val imageScale = 0.90f
+                val imageScale = 0.78f
                 // Keep the viewport a fixed square-plus-margin at every steering angle.
                 // This reserves the full 90° rotated width once, without angle-driven reflow.
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -1653,8 +1653,8 @@ private fun AppBottomNavigation(
 ) {
     Surface(color = Color(0xFF0E131B), shadowElevation = 12.dp) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AppPage.entries.forEach { page ->
@@ -1671,7 +1671,7 @@ private fun AppBottomNavigation(
                                 AppPage.RACE_CONTROL -> "RACE"
                                 AppPage.STEERING_WHEEL -> "WHEEL"
                             },
-                            fontSize = 8.sp,
+                            fontSize = 7.sp,
                             maxLines = 1,
                             softWrap = false
                         )
