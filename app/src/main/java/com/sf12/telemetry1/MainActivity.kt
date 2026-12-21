@@ -181,6 +181,10 @@ private data class MetricSeries(
     val maximum: Double
 )
 
+private enum class GraphViewMode { STILL, PLAYBACK }
+private enum class CircuitDotMode { COMPARISON, LIVE }
+private enum class SessionAnalysisGraph { DRIVER_COMPARISON, ALL_DRIVER_POSITIONS }
+
 private data class MapDot(
     val driver: F1Driver,
     val x: Double,
@@ -236,6 +240,21 @@ private fun Telemetry1App() {
     var showGrid by remember { mutableStateOf(false) }
     var gridSelection by remember { mutableStateOf<Set<Int>?>(null) }
     var followCloseUp by remember { mutableStateOf(false) }
+    var followDriverNumber by remember { mutableIntStateOf(-1) }
+    var circuitDotMode by remember { mutableStateOf(CircuitDotMode.COMPARISON) }
+    var graphViewMode by remember { mutableStateOf(GraphViewMode.STILL) }
+    var sessionAnalysisGraph by remember { mutableStateOf(SessionAnalysisGraph.DRIVER_COMPARISON) }
+    var comparisonMetric by remember { mutableStateOf(TelemetryMetric.SPEED) }
+
+    val isPracticeOrQualifying = selectedSession?.name?.uppercase()?.let {
+        it.contains("PRACTICE") || it.contains("QUALIFY")
+    } == true
+    val selectedGridEntries = gridTelemetry.filter { gridSelection == null || it.driver.number in gridSelection.orEmpty() }
+    val activeFollowDriverNumber = followDriverNumber.takeIf { it > 0 } ?: selectedDriver?.number ?: -1
+    val followedGridEntry = selectedGridEntries.firstOrNull { it.driver.number == activeFollowDriverNumber }
+        ?: selectedGridEntries.firstOrNull()
+    val comparisonGridEntry = selectedGridEntries.firstOrNull { it.driver.number != followedGridEntry?.driver?.number }
+    val graphPlayheadPoint = telemetry.getOrNull(playbackPosition.roundToInt().coerceIn(0, (telemetry.size - 1).coerceAtLeast(0)))
     var playbackIndex by remember { mutableIntStateOf(0) }
     var playbackPosition by remember { mutableFloatStateOf(0f) }
     var playbackOffsets by remember { mutableStateOf(emptyList<Long>()) }
@@ -559,10 +578,17 @@ private fun Telemetry1App() {
         }
     }
 
-    LaunchedEffect(selectedSession?.key, selectedLap?.number, showGrid) {
+    LaunchedEffect(selectedSession?.key) {
+        gridSelection = null
+        followDriverNumber = -1
+        circuitDotMode = CircuitDotMode.COMPARISON
+        sessionAnalysisGraph = SessionAnalysisGraph.DRIVER_COMPARISON
+    }
+
+    LaunchedEffect(selectedSession?.key, selectedLap?.number, showGrid, isPracticeOrQualifying) {
         val session = selectedSession
         val lap = selectedLap
-        if (!showGrid || session == null || lap == null) {
+        if ((!showGrid && !isPracticeOrQualifying) || session == null || lap == null) {
             gridTelemetry = emptyList()
             return@LaunchedEffect
         }
@@ -883,43 +909,100 @@ private fun Telemetry1App() {
                         gridSelection = gridSelection,
                         onGridSelectionChange = { gridSelection = it },
                         followCloseUp = followCloseUp,
-                        onFollowChange = { followCloseUp = it }
+                        onFollowChange = { followCloseUp = it },
+                        dotMode = circuitDotMode,
+                        onDotModeChange = { circuitDotMode = it },
+                        followDriverNumber = activeFollowDriverNumber,
+                        onFollowDriverChange = { followDriverNumber = it },
+                        showSessionModes = isPracticeOrQualifying
                     )
                 }
 
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            TelemetryMetric.entries.forEach { metric ->
+                        if (isPracticeOrQualifying) {
+                            SectionHeading("SESSION ANALYSIS", "FP / Qualifying · ${selectedGridEntries.size} drivers selected")
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 FilterChip(
-                                    selected = metric in selectedMetrics,
-                                    onClick = {
-                                        selectedMetrics = when {
-                                            metric in selectedMetrics && selectedMetrics.size > 1 -> selectedMetrics - metric
-                                            metric !in selectedMetrics -> selectedMetrics + metric
-                                            else -> selectedMetrics
-                                        }
-                                    },
-                                    label = { Text(metric.label, fontSize = 10.sp) },
-                                    colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = metric.colour.copy(alpha = 0.22f),
-                                        selectedLabelColor = metric.colour,
-                                        labelColor = TextMuted
-                                    )
+                                    selected = sessionAnalysisGraph == SessionAnalysisGraph.DRIVER_COMPARISON,
+                                    onClick = { sessionAnalysisGraph = SessionAnalysisGraph.DRIVER_COMPARISON },
+                                    label = { Text("DRIVER COMPARISON", fontSize = 9.sp) }
+                                )
+                                FilterChip(
+                                    selected = sessionAnalysisGraph == SessionAnalysisGraph.ALL_DRIVER_POSITIONS,
+                                    onClick = { sessionAnalysisGraph = SessionAnalysisGraph.ALL_DRIVER_POSITIONS },
+                                    label = { Text("ALL-DRIVER POSITIONS", fontSize = 9.sp) }
                                 )
                             }
+                            GraphViewModeControls(graphViewMode) { graphViewMode = it }
+                            if (sessionAnalysisGraph == SessionAnalysisGraph.DRIVER_COMPARISON) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(TelemetryMetric.SPEED, TelemetryMetric.THROTTLE, TelemetryMetric.BRAKE_STATE, TelemetryMetric.RPM).forEach { metric ->
+                                        FilterChip(
+                                            selected = comparisonMetric == metric,
+                                            onClick = { comparisonMetric = metric },
+                                            label = { Text(metric.label, fontSize = 10.sp) },
+                                            colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = metric.colour.copy(alpha = 0.22f),
+                                                selectedLabelColor = metric.colour,
+                                                labelColor = TextMuted
+                                            )
+                                        )
+                                    }
+                                }
+                                DriverComparisonChart(
+                                    first = followedGridEntry,
+                                    second = comparisonGridEntry,
+                                    metric = comparisonMetric,
+                                    playheadRelativeDistance = graphPlayheadPoint?.relativeDistance ?: 0.5,
+                                    viewMode = graphViewMode
+                                )
+                            } else {
+                                AllDriverPositionChart(
+                                    drivers = selectedGridEntries,
+                                    playheadTimeMillis = graphPlayheadPoint?.date?.toEpochMilli()
+                                        ?: telemetry.firstOrNull()?.date?.toEpochMilli(),
+                                    viewMode = graphViewMode
+                                )
+                            }
+                        } else {
+                            SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
+                            GraphViewModeControls(graphViewMode) { graphViewMode = it }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                TelemetryMetric.entries.forEach { metric ->
+                                    FilterChip(
+                                        selected = metric in selectedMetrics,
+                                        onClick = {
+                                            selectedMetrics = when {
+                                                metric in selectedMetrics && selectedMetrics.size > 1 -> selectedMetrics - metric
+                                                metric !in selectedMetrics -> selectedMetrics + metric
+                                                else -> selectedMetrics
+                                            }
+                                        },
+                                        label = { Text(metric.label, fontSize = 10.sp) },
+                                        colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = metric.colour.copy(alpha = 0.22f),
+                                            selectedLabelColor = metric.colour,
+                                            labelColor = TextMuted
+                                        )
+                                    )
+                                }
+                            }
+                            MetricChart(
+                                points = telemetry,
+                                metrics = selectedMetrics,
+                                playheadPosition = playbackPosition,
+                                viewMode = graphViewMode,
+                                calibration = brakeCalibration,
+                                calibrating = brakeCalibrationBusy
+                            )
                         }
-                        MetricChart(
-                            points = telemetry,
-                            metrics = selectedMetrics,
-                            playheadPosition = playbackPosition,
-                            calibration = brakeCalibration,
-                            calibrating = brakeCalibrationBusy
-                        )
                     }
                 }
 
@@ -1208,14 +1291,22 @@ private fun MetricChart(
     points: List<TelemetryPoint>,
     metrics: Set<TelemetryMetric>,
     playheadPosition: Float,
+    viewMode: GraphViewMode,
     calibration: BrakeCalibration,
     calibrating: Boolean
 ) {
-    val series = remember(points, metrics) {
+    val windowSize = ((points.size * 0.22f).roundToInt()).coerceAtLeast(24).coerceAtMost(points.size)
+    val windowStartIndex = if (viewMode == GraphViewMode.PLAYBACK && points.size > windowSize) {
+        (playheadPosition.roundToInt() - windowSize / 2).coerceIn(0, points.size - windowSize)
+    } else 0
+    val windowEndExclusive = if (viewMode == GraphViewMode.PLAYBACK && points.size > windowSize) {
+        windowStartIndex + windowSize
+    } else points.size
+    val series = remember(points, metrics, windowStartIndex, windowEndExclusive) {
         metrics.sortedBy { it.ordinal }.map { metric ->
-            val stride = ((points.size + 599) / 600).coerceAtLeast(1)
-            val indices = (0 until points.size step stride).toMutableList().apply {
-                if (isNotEmpty() && last() != points.lastIndex) add(points.lastIndex)
+            val stride = (((windowEndExclusive - windowStartIndex) + 599) / 600).coerceAtLeast(1)
+            val indices = (windowStartIndex until windowEndExclusive step stride).toMutableList().apply {
+                if (isNotEmpty() && last() != windowEndExclusive - 1) add(windowEndExclusive - 1)
             }
             val values = indices.map { index ->
                 val point = points[index]
@@ -1268,8 +1359,8 @@ private fun MetricChart(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("CHANNEL OVERLAY", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text("${points.size} samples", color = TextMuted, fontSize = 10.sp)
+                Text(if (viewMode == GraphViewMode.STILL) "CHANNEL OVERLAY · FULL LAP" else "CHANNEL OVERLAY · MOVING WINDOW", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("${if (viewMode == GraphViewMode.STILL) points.size else windowEndExclusive - windowStartIndex} samples", color = TextMuted, fontSize = 10.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 series.forEach { item ->
@@ -1304,8 +1395,9 @@ private fun MetricChart(
                         drawPath(path, item.metric.colour, style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round))
                     }
                 }
-                val cursor = playheadPosition.coerceIn(0f, points.lastIndex.toFloat())
-                val cursorX = chartWidth * cursor / points.lastIndex.coerceAtLeast(1)
+                val cursor = playheadPosition.coerceIn(windowStartIndex.toFloat(), (windowEndExclusive - 1).toFloat())
+                val cursorX = chartWidth * (cursor - windowStartIndex) /
+                    (windowEndExclusive - windowStartIndex - 1).coerceAtLeast(1)
                 drawLine(
                     color = Color.White.copy(alpha = 0.72f),
                     start = androidx.compose.ui.geometry.Offset(cursorX, 0f),
@@ -1328,6 +1420,155 @@ private fun MetricChart(
                 color = TextMuted,
                 fontSize = 9.sp
             )
+        }
+    }
+}
+
+
+@Composable
+private fun GraphViewModeControls(mode: GraphViewMode, onChange: (GraphViewMode) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(
+            selected = mode == GraphViewMode.STILL,
+            onClick = { onChange(GraphViewMode.STILL) },
+            label = { Text("STILL · FULL VIEW", fontSize = 9.sp) }
+        )
+        FilterChip(
+            selected = mode == GraphViewMode.PLAYBACK,
+            onClick = { onChange(GraphViewMode.PLAYBACK) },
+            label = { Text("PLAYBACK · ZOOMED", fontSize = 9.sp) }
+        )
+    }
+}
+
+private fun metricValue(point: TelemetryPoint, metric: TelemetryMetric): Double = when (metric) {
+    TelemetryMetric.SPEED -> point.speed
+    TelemetryMetric.THROTTLE -> point.throttle
+    TelemetryMetric.BRAKE_STATE -> if (point.brake) 1.0 else 0.0
+    TelemetryMetric.RPM -> point.rpm.toDouble()
+    TelemetryMetric.RESIDUAL_DECELERATION -> point.residualDecelerationG ?: 0.0
+    TelemetryMetric.BRAKING_UTILISATION -> point.brakingUtilisationPct ?: 0.0
+    TelemetryMetric.LONGITUDINAL_G -> point.accelerationX?.div(9.80665) ?: 0.0
+    TelemetryMetric.LATERAL_G -> point.accelerationY?.div(9.80665) ?: 0.0
+    TelemetryMetric.BRAKING_CONFIDENCE -> point.brakingConfidencePct ?: 0.0
+    TelemetryMetric.BRAKING_UNCERTAINTY -> point.brakingContributionUncertaintyG ?: 0.0
+}
+
+@Composable
+private fun DriverComparisonChart(
+    first: GridDriverTelemetry?,
+    second: GridDriverTelemetry?,
+    metric: TelemetryMetric,
+    playheadRelativeDistance: Double,
+    viewMode: GraphViewMode
+) {
+    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("TWO-DRIVER COMPARISON · ${metric.label.uppercase()}", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            if (first == null || second == null) {
+                Text("Select at least two drivers in the circuit selector. The followed driver is compared with the next selected driver.", color = TextMuted, fontSize = 10.sp)
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    listOf(first, second).forEach { entry ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.size(7.dp).clip(RoundedCornerShape(4.dp)).background(teamDotColor(entry.driver.teamColour)))
+                            Text(entry.driver.acronym, color = teamDotColor(entry.driver.teamColour), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                val firstValues = first.points.mapNotNull { point -> point.relativeDistance?.let { it to metricValue(point, metric) } }
+                val secondValues = second.points.mapNotNull { point -> point.relativeDistance?.let { it to metricValue(point, metric) } }
+                val allValues = firstValues + secondValues
+                val minValue = allValues.minOfOrNull { it.second } ?: 0.0
+                val maxValue = allValues.maxOfOrNull { it.second } ?: 1.0
+                val valueSpan = (maxValue - minValue).takeIf { it > 0.0 } ?: 1.0
+                val windowHalf = 0.12
+                val xMin = if (viewMode == GraphViewMode.STILL) 0.0 else (playheadRelativeDistance - windowHalf).coerceIn(0.0, 1.0 - windowHalf * 2)
+                val xMax = if (viewMode == GraphViewMode.STILL) 1.0 else xMin + windowHalf * 2
+                Canvas(Modifier.fillMaxWidth().height(164.dp)) {
+                    for (line in 0..4) {
+                        val y = size.height * line / 4f
+                        drawLine(GridLine, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1.dp.toPx())
+                    }
+                    listOf(first to firstValues, second to secondValues).forEach { (entry, values) ->
+                        val visible = values.filter { it.first in xMin..xMax }
+                        if (visible.size > 1) {
+                            val path = Path()
+                            visible.forEachIndexed { index, pair ->
+                                val x = ((pair.first - xMin) / (xMax - xMin)).toFloat() * size.width
+                                val y = size.height - ((pair.second - minValue) / valueSpan).toFloat().coerceIn(0f, 1f) * (size.height - 8.dp.toPx()) - 4.dp.toPx()
+                                if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            drawPath(path, teamDotColor(entry.driver.teamColour), style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
+                        }
+                    }
+                    if (viewMode == GraphViewMode.PLAYBACK) {
+                        val cursorX = ((playheadRelativeDistance - xMin) / (xMax - xMin)).toFloat().coerceIn(0f, 1f) * size.width
+                        drawLine(Color.White.copy(alpha = 0.75f), androidx.compose.ui.geometry.Offset(cursorX, 0f), androidx.compose.ui.geometry.Offset(cursorX, size.height), 1.dp.toPx())
+                    }
+                }
+                Text(if (viewMode == GraphViewMode.STILL) "Full lap · aligned by track distance" else "Moving close-up · aligned to the current track position", color = TextMuted, fontSize = 9.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AllDriverPositionChart(
+    drivers: List<GridDriverTelemetry>,
+    playheadTimeMillis: Long?,
+    viewMode: GraphViewMode
+) {
+    val dated = drivers.map { entry -> entry to entry.points.filter { it.relativeDistance != null } }
+        .filter { it.second.isNotEmpty() }
+    val minTime = dated.flatMap { it.second }.minOfOrNull { it.date.toEpochMilli() }
+    val maxTime = dated.flatMap { it.second }.maxOfOrNull { it.date.toEpochMilli() }
+    Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("ALL-DRIVER TRACK POSITIONS", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            if (dated.isEmpty() || minTime == null || maxTime == null || maxTime <= minTime) {
+                Text("Position samples are not available for this session window.", color = TextMuted, fontSize = 10.sp)
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    dated.forEach { (entry, _) ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(teamDotColor(entry.driver.teamColour)))
+                            Text(entry.driver.acronym, color = teamDotColor(entry.driver.teamColour), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                val totalSpan = (maxTime - minTime).toDouble()
+                val windowSpan = totalSpan * 0.22
+                val xMin = if (viewMode == GraphViewMode.STILL) minTime.toDouble()
+                    else ((playheadTimeMillis ?: minTime).toDouble() - windowSpan / 2).coerceIn(minTime.toDouble(), maxTime.toDouble() - windowSpan)
+                val xMax = if (viewMode == GraphViewMode.STILL) maxTime.toDouble() else xMin + windowSpan
+                Canvas(Modifier.fillMaxWidth().height(190.dp)) {
+                    for (line in 0..4) {
+                        val y = size.height * line / 4f
+                        drawLine(GridLine, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1.dp.toPx())
+                    }
+                    dated.forEach { (entry, samples) ->
+                        val visible = samples.filter { it.date.toEpochMilli().toDouble() in xMin..xMax }
+                        if (visible.size > 1) {
+                            val path = Path()
+                            visible.forEachIndexed { index, point ->
+                                val x = ((point.date.toEpochMilli().toDouble() - xMin) / (xMax - xMin).coerceAtLeast(1.0)).toFloat() * size.width
+                                val y = size.height - (point.relativeDistance ?: 0.0).toFloat().coerceIn(0f, 1f) * (size.height - 8.dp.toPx()) - 4.dp.toPx()
+                                if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            drawPath(path, teamDotColor(entry.driver.teamColour), style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round))
+                        }
+                    }
+                    if (viewMode == GraphViewMode.PLAYBACK && playheadTimeMillis != null) {
+                        val cursorX = ((playheadTimeMillis.toDouble() - xMin) / (xMax - xMin).coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f) * size.width
+                        drawLine(Color.White.copy(alpha = 0.75f), androidx.compose.ui.geometry.Offset(cursorX, 0f), androidx.compose.ui.geometry.Offset(cursorX, size.height), 1.dp.toPx())
+                    }
+                }
+                Text(if (viewMode == GraphViewMode.STILL) "Full available session window · lap distance on vertical axis" else "Moving time window · follows the selected lap playhead", color = TextMuted, fontSize = 9.sp)
+            }
         }
     }
 }
@@ -1424,7 +1665,12 @@ private fun CircuitMapPanel(
     gridSelection: Set<Int>?,
     onGridSelectionChange: (Set<Int>?) -> Unit,
     followCloseUp: Boolean,
-    onFollowChange: (Boolean) -> Unit
+    onFollowChange: (Boolean) -> Unit,
+    dotMode: CircuitDotMode,
+    onDotModeChange: (CircuitDotMode) -> Unit,
+    followDriverNumber: Int,
+    onFollowDriverChange: (Int) -> Unit,
+    showSessionModes: Boolean
 ) {
     val valid = remember(points, info) {
         points.filter { it.x != null && it.y != null }
@@ -1445,8 +1691,9 @@ private fun CircuitMapPanel(
     val fraction = bounded - lower
     val a = points[lower]
     val b = points[upper]
-    val currentX = if (a.x != null && b.x != null) a.x + (b.x - a.x) * fraction else a.x ?: b.x
-    val currentY = if (a.y != null && b.y != null) a.y + (b.y - a.y) * fraction else a.y ?: b.y
+    val selectedRelativeDistance = if (a.relativeDistance != null && b.relativeDistance != null) {
+        a.relativeDistance + (b.relativeDistance - a.relativeDistance) * fraction
+    } else a.relativeDistance ?: b.relativeDistance
     val nearest = if (currentX != null && currentY != null) info.corners.minByOrNull { corner ->
         val dx = (corner.x - currentX) / spanX
         val dy = (corner.y - currentY) / spanY
@@ -1454,10 +1701,22 @@ private fun CircuitMapPanel(
     } else null
     val targetTimeMillis = a.date.toEpochMilli() +
         ((b.date.toEpochMilli() - a.date.toEpochMilli()) * fraction).toLong()
-    val gridDots = remember(gridDrivers, targetTimeMillis, gridSelection) {
+    val followEntry = gridDrivers.firstOrNull { it.driver.number == followDriverNumber }
+    val focusPosition = when (dotMode) {
+        CircuitDotMode.LIVE -> positionAtTimestamp(followEntry?.points ?: points, targetTimeMillis)
+        CircuitDotMode.COMPARISON -> selectedRelativeDistance?.let { distance ->
+            positionAtRelativeDistance(followEntry?.points ?: points, distance)
+        }
+    }
+    val currentX = focusPosition?.first ?: (if (a.x != null && b.x != null) a.x + (b.x - a.x) * fraction else a.x ?: b.x)
+    val currentY = focusPosition?.second ?: (if (a.y != null && b.y != null) a.y + (b.y - a.y) * fraction else a.y ?: b.y)
+    val gridDots = remember(gridDrivers, targetTimeMillis, gridSelection, dotMode, selectedRelativeDistance) {
         gridDrivers.filter { gridSelection == null || it.driver.number in gridSelection }.mapNotNull { entry ->
-            val positionAtTime = positionAtTimestamp(entry.points, targetTimeMillis) ?: return@mapNotNull null
-            MapDot(entry.driver, positionAtTime.first, positionAtTime.second)
+            val positionForDot = when (dotMode) {
+                CircuitDotMode.LIVE -> positionAtTimestamp(entry.points, targetTimeMillis)
+                CircuitDotMode.COMPARISON -> selectedRelativeDistance?.let { positionAtRelativeDistance(entry.points, it) }
+            } ?: return@mapNotNull null
+            MapDot(entry.driver, positionForDot.first, positionForDot.second)
         }
     }
 
@@ -1489,15 +1748,27 @@ private fun CircuitMapPanel(
                 FilterChip(
                     selected = showGrid,
                     onClick = { onShowGridChange(!showGrid) },
-                    label = { Text(if (showGrid) "GRID ON" else "GRID OFF", fontSize = 9.sp) },
+                    label = { Text(if (showGrid) "DOTS ON" else "DOTS OFF", fontSize = 9.sp) },
                     colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF263D52), selectedLabelColor = Color.White, labelColor = TextMuted)
                 )
                 FilterChip(
                     selected = followCloseUp,
                     onClick = { onFollowChange(!followCloseUp) },
-                    label = { Text(if (followCloseUp) "FOLLOW ON" else "CLOSE FOLLOW", fontSize = 9.sp) },
+                    label = { Text(if (followCloseUp) "FOLLOW ZOOM" else "FULL CIRCUIT", fontSize = 9.sp) },
                     colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF263D52), selectedLabelColor = Color.White, labelColor = TextMuted)
                 )
+                if (showSessionModes) {
+                    FilterChip(
+                        selected = dotMode == CircuitDotMode.COMPARISON,
+                        onClick = { onDotModeChange(CircuitDotMode.COMPARISON) },
+                        label = { Text("COMPARISON", fontSize = 8.sp) }
+                    )
+                    FilterChip(
+                        selected = dotMode == CircuitDotMode.LIVE,
+                        onClick = { onDotModeChange(CircuitDotMode.LIVE) },
+                        label = { Text("LIVE", fontSize = 8.sp) }
+                    )
+                }
                 if (gridLoading) {
                     Text("LOADING…", color = TextMuted, fontSize = 8.sp, modifier = Modifier.align(Alignment.CenterVertically))
                 } else if (showGrid) {
@@ -1510,22 +1781,30 @@ private fun CircuitMapPanel(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     gridDrivers.forEach { entry ->
-                        val allSelected = gridSelection == null
-                        val selected = allSelected || entry.driver.number in gridSelection.orEmpty()
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                val current = gridSelection ?: gridDrivers.map { it.driver.number }.toSet()
-                                val next = if (entry.driver.number in current) current - entry.driver.number else current + entry.driver.number
-                                onGridSelectionChange(if (next.size == gridDrivers.size) null else next)
-                            },
-                            label = { Text(entry.driver.acronym, fontSize = 8.sp) },
-                            colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = teamDotColor(entry.driver.teamColour).copy(alpha = 0.24f),
-                                selectedLabelColor = teamDotColor(entry.driver.teamColour),
-                                labelColor = TextMuted
+                        val selected = gridSelection == null || entry.driver.number in gridSelection.orEmpty()
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    val current = gridSelection ?: gridDrivers.map { it.driver.number }.toSet()
+                                    val next = if (entry.driver.number in current) current - entry.driver.number else current + entry.driver.number
+                                    onGridSelectionChange(if (next.size == gridDrivers.size) null else next)
+                                },
+                                label = { Text(entry.driver.acronym, fontSize = 8.sp) },
+                                colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = teamDotColor(entry.driver.teamColour).copy(alpha = 0.24f),
+                                    selectedLabelColor = teamDotColor(entry.driver.teamColour),
+                                    labelColor = TextMuted
+                                )
                             )
-                        )
+                            Text(
+                                if (entry.driver.number == followDriverNumber) "FOLLOWING" else "FOLLOW",
+                                color = if (entry.driver.number == followDriverNumber) teamDotColor(entry.driver.teamColour) else TextMuted,
+                                fontSize = 7.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { onFollowDriverChange(entry.driver.number) }.padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1553,7 +1832,7 @@ private fun CircuitMapPanel(
                     }
                 }
 
-                if (showGrid) {
+                if (showGrid || showSessionModes) {
                     gridDots.forEach { dot ->
                         val center = androidx.compose.ui.geometry.Offset(px(dot.x), py(dot.y))
                         drawCircle(teamDotColor(dot.driver.teamColour), 4.2.dp.toPx(), center)
@@ -1562,20 +1841,24 @@ private fun CircuitMapPanel(
                 }
 
                 if (currentX != null && currentY != null) {
+                    val followedDriver = followEntry?.driver ?: selectedDriver
                     val center = androidx.compose.ui.geometry.Offset(px(currentX), py(currentY))
                     val radius = 5.6.dp.toPx()
                     drawCircle(
-                        teamDotColor(selectedDriver?.teamColour ?: "E53935").copy(alpha = pulseAlpha),
+                        teamDotColor(followedDriver?.teamColour ?: "E53935").copy(alpha = pulseAlpha),
                         radius * pulseScale,
                         center,
                         style = Stroke(width = 1.5.dp.toPx())
                     )
-                    drawCircle(teamDotColor(selectedDriver?.teamColour ?: "E53935"), radius, center)
-                    drawCircle(tCamDotColor(selectedDriver?.tCamColour ?: "FFFFFF"), 2.5.dp.toPx(), center)
+                    drawCircle(teamDotColor(followedDriver?.teamColour ?: "E53935"), radius, center)
+                    drawCircle(tCamDotColor(followedDriver?.tCamColour ?: "FFFFFF"), 2.5.dp.toPx(), center)
                 }
             }
             Text(
-                if (showGrid) "Team-coloured dots show each car; centre colour follows available T-cam metadata. Grid positions use the same lap-progress point." else "Selected car marker follows the telemetry position.",
+                if (showGrid || showSessionModes) {
+                    if (dotMode == CircuitDotMode.LIVE) "LIVE: dots use each driver's recorded position at the same session timestamp."
+                    else "COMPARISON: dots align by lap distance. Tap FOLLOW beneath a driver to move the map focus independently."
+                } else "Selected car marker follows the telemetry position.",
                 color = TextMuted,
                 fontSize = 8.sp
             )
@@ -1825,6 +2108,29 @@ private fun RaceFlagBadge(flag: String?, vscEnding: Boolean = false) {
         }
     }
 }
+private fun positionAtRelativeDistance(points: List<TelemetryPoint>, relativeDistance: Double): Pair<Double, Double>? {
+    val candidates = points.filter { it.relativeDistance != null && it.x != null && it.y != null }
+        .sortedBy { it.relativeDistance }
+    if (candidates.isEmpty()) return null
+    val target = relativeDistance.coerceIn(0.0, 1.0)
+    val upperIndex = candidates.indexOfFirst { (it.relativeDistance ?: 0.0) >= target }
+    if (upperIndex <= 0) {
+        val point = candidates.first()
+        return point.x!! to point.y!!
+    }
+    if (upperIndex < 0) {
+        val point = candidates.last()
+        return point.x!! to point.y!!
+    }
+    val before = candidates[upperIndex - 1]
+    val after = candidates[upperIndex]
+    val start = before.relativeDistance ?: return null
+    val end = after.relativeDistance ?: return null
+    val fraction = ((target - start) / (end - start).takeIf { it > 0.0 }?.let { it } ?: 1.0).coerceIn(0.0, 1.0)
+    return (before.x!! + (after.x!! - before.x!!) * fraction) to
+        (before.y!! + (after.y!! - before.y!!) * fraction)
+}
+
 private fun positionAtTimestamp(points: List<TelemetryPoint>, timestampMillis: Long): Pair<Double, Double>? {
     if (points.isEmpty()) return null
     val search = points.binarySearch { it.date.toEpochMilli().compareTo(timestampMillis) }
