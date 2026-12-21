@@ -2,7 +2,6 @@ package com.sf12.telemetry1
 
 import android.os.Bundle
 import android.graphics.BitmapFactory
-import android.util.Base64
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
@@ -94,6 +93,7 @@ import com.sf12.telemetry1.data.CircuitInfo
 import com.sf12.telemetry1.data.SessionSectorTime
 import com.sf12.telemetry1.data.TelemetryRepository
 import com.sf12.telemetry1.data.TelemetryPoint
+import com.sf12.telemetry1.data.SteeringAngleEstimator
 import com.sf12.telemetry1.data.RaceControlEvent
 import com.sf12.telemetry1.data.TeamRadioEvent
 import com.sf12.telemetry1.data.mapTeamRadioEventsToLaps
@@ -102,6 +102,9 @@ import java.security.KeyStore
 import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -1316,17 +1319,24 @@ private fun RedBullSteeringWheelPanel(
         fraction < 0.5f -> a.steeringAngle?.toFloat()
         else -> b.steeringAngle?.toFloat()
     }
+    val steeringEstimate = remember(points, position, year) {
+        SteeringAngleEstimator.estimateAtPosition(points, position.toDouble(), year)
+    }
+    val estimatedWheelAngle = steeringEstimate?.steeringWheelAngleDegrees
+    val displayedWheelAngle = recordedSteering?.toDouble() ?: estimatedWheelAngle
+    // FastF1 XY coordinates use archive units scaled by ten relative to metres.
+    // Positive geometric curvature is a left turn in the track plane; negate it
+    // for the Android screen-plane rotation direction.
+    val wheelVisualRotation = (
+        recordedSteering?.toDouble() ?: -(estimatedWheelAngle ?: 0.0)
+    ).toFloat().coerceIn(-90f, 90f)
     val drsActive = drs in listOf(10, 12, 14)
     val context = LocalContext.current
     val wheelImage = remember(context) {
         runCatching {
-            val encoded = buildString {
-                listOf("rb21_wheel_0.b64", "rb21_wheel_1.b64", "rb21_wheel_2.b64").forEach { asset ->
-                    append(context.assets.open(asset).bufferedReader().use { it.readText() })
-                }
+            context.assets.open("rb21_wheel.webp").use { stream ->
+                BitmapFactory.decodeStream(stream)?.asImageBitmap()
             }
-            val imageBytes = Base64.decode(encoded, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)?.asImageBitmap()
         }.getOrNull()
     }
 
@@ -1340,137 +1350,200 @@ private fun RedBullSteeringWheelPanel(
             Column(
                 modifier = Modifier.fillMaxWidth().padding(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // The uploaded RB21 image is the wheel itself, not a guide for a redraw.
-                // Keep the telemetry screen as a transparent live overlay on its LCD.
-                Box(
-                    modifier = Modifier.fillMaxWidth()
-                        .aspectRatio(1195f / 842f)
-                        .graphicsLayer {
-                            rotationZ = recordedSteering?.coerceIn(-45f, 45f) ?: 0f
-                        }
-                ) {
-                    if (wheelImage != null) {
-                        Image(
-                            bitmap = wheelImage,
-                            contentDescription = "Red Bull RB21 steering wheel",
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = androidx.compose.ui.layout.ContentScale.FillBounds
-                        )
-                    } else {
-                        Text("Uploaded steering-wheel image could not be loaded.", color = Color.White, fontSize = 10.sp)
-                    }
-                    BoxWithConstraints(modifier = Modifier.align(Alignment.TopStart)) {
+                // Preserve the supplied RB21 artwork and its native aspect ratio.
+                // The reserved height expands with rotation so the whole wheel stays visible.
+                val imageAspect = 1195f / 842f
+                val imageScale = 0.82f
+                val rotationRadians = Math.toRadians(abs(wheelVisualRotation).toDouble())
+                val rotatedHeightFraction = (
+                    imageScale * (
+                        sin(rotationRadians).toFloat() +
+                            (1f / imageAspect) * cos(rotationRadians).toFloat()
+                        ) * 1.05f
+                    ).coerceAtLeast(0.1f)
+
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth()
+                            .height(maxWidth * rotatedHeightFraction)
+                    ) {
                         Box(
-                            modifier = Modifier.offset(x = maxWidth * 0.342f, y = maxHeight * 0.151f)
-                                .width(maxWidth * 0.316f)
-                                .height(maxHeight * 0.207f)
+                            modifier = Modifier.fillMaxWidth(imageScale)
+                                .aspectRatio(imageAspect)
+                                .align(Alignment.Center)
+                                .graphicsLayer { rotationZ = wheelVisualRotation }
                         ) {
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                            Row(
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    speed.roundToInt().toString(),
-                                    color = Color(0xFFB51F2A),
-                                    fontSize = 27.sp,
-                                    lineHeight = 29.sp,
-                                    fontWeight = FontWeight.Black
+                            if (wheelImage != null) {
+                                Image(
+                                    bitmap = wheelImage,
+                                    contentDescription = "Red Bull RB21 steering wheel",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit
                                 )
-                                Spacer(Modifier.width(4.dp))
+                            } else {
                                 Text(
-                                    "KM/H",
-                                    color = Color(0xFF30343A),
-                                    fontSize = 7.sp,
-                                    fontWeight = FontWeight.Black
+                                    "RB21 steering-wheel image could not be loaded.",
+                                    color = Color.White,
+                                    fontSize = 10.sp
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        if (gear > 0) gear.toString() else "N",
-                                        color = Color(0xFF17191D),
-                                        fontSize = 18.sp,
-                                        lineHeight = 19.sp,
-                                        fontWeight = FontWeight.Black
+                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                Box(
+                                    modifier = Modifier.offset(
+                                        x = maxWidth * 0.342f,
+                                        y = maxHeight * 0.137f
                                     )
-                                    Text("GEAR", color = Color(0xFF45494E), fontSize = 6.sp, fontWeight = FontWeight.Bold)
+                                        .width(maxWidth * 0.316f)
+                                        .height(maxHeight * 0.276f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxSize().padding(
+                                            horizontal = 2.dp,
+                                            vertical = 1.dp
+                                        ),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.Bottom,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Text(
+                                                speed.roundToInt().toString(),
+                                                color = Color(0xFFB51F2A),
+                                                fontSize = 25.sp,
+                                                lineHeight = 27.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                "KM/H",
+                                                color = Color(0xFF30343A),
+                                                fontSize = 7.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceEvenly,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(
+                                                    if (gear > 0) gear.toString() else "N",
+                                                    color = Color(0xFF17191D),
+                                                    fontSize = 17.sp,
+                                                    lineHeight = 18.sp,
+                                                    fontWeight = FontWeight.Black
+                                                )
+                                                Text(
+                                                    "GEAR",
+                                                    color = Color(0xFF45494E),
+                                                    fontSize = 6.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(
+                                                    compactNumber(rpm),
+                                                    color = Color(0xFF17191D),
+                                                    fontSize = 14.sp,
+                                                    lineHeight = 16.sp,
+                                                    fontWeight = FontWeight.Black
+                                                )
+                                                Text(
+                                                    "RPM",
+                                                    color = Color(0xFF45494E),
+                                                    fontSize = 6.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                "THR ${throttle.roundToInt()}%",
+                                                color = Color(0xFF176B4B),
+                                                fontSize = 6.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
+                                            Text(
+                                                if (brakeOn) "BRK ON" else "BRK OFF",
+                                                color = if (brakeOn) Color(0xFFB51F2A) else Color(0xFF45494E),
+                                                fontSize = 6.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
+                                            Text(
+                                                if (drsActive) "DRS OPEN" else "DRS",
+                                                color = if (drsActive) Color(0xFF176B4B) else Color(0xFF45494E),
+                                                fontSize = 6.sp,
+                                                fontWeight = FontWeight.Black
+                                            )
+                                        }
+                                    }
                                 }
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        compactNumber(rpm),
-                                        color = Color(0xFF17191D),
-                                        fontSize = 15.sp,
-                                        lineHeight = 17.sp,
-                                        fontWeight = FontWeight.Black
-                                    )
-                                    Text("RPM", color = Color(0xFF45494E), fontSize = 6.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 3.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    "THR ${throttle.roundToInt()}%",
-                                    color = Color(0xFF176B4B),
-                                    fontSize = 6.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                                Text(
-                                    if (brakeOn) "BRK ON" else "BRK OFF",
-                                    color = if (brakeOn) Color(0xFFB51F2A) else Color(0xFF45494E),
-                                    fontSize = 6.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                                Text(
-                                    if (drsActive) "DRS OPEN" else "DRS",
-                                    color = if (drsActive) Color(0xFF176B4B) else Color(0xFF45494E),
-                                    fontSize = 6.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                            }
                             }
                         }
                     }
                 }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("STEERING CHANNEL", color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        recordedSteering?.let { String.format(Locale.US, "%.1f°", it) } ?: "NOT IN SOURCE",
-                        color = if (recordedSteering != null) Color(0xFF78B4FF) else Color(0xFFFFC46B),
+                        if (recordedSteering != null) "RECORDED STEERING" else "EST. STEERING-WHEEL ANGLE",
+                        color = TextMuted,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold
                     )
+                    Text(
+                        displayedWheelAngle?.let { String.format(Locale.US, "%+.1f°", it) }
+                            ?: "UNAVAILABLE",
+                        color = if (displayedWheelAngle != null) Color(0xFF78B4FF) else Color(0xFFFFC46B),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (steeringEstimate != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("EST. FRONT-WHEEL ANGLE", color = TextMuted, fontSize = 8.sp)
+                        Text(
+                            String.format(Locale.US, "%+.2f°", steeringEstimate.frontWheelAngleDegrees),
+                            color = Color(0xFFB7C8DC),
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
                 Text(
-                    if (recordedSteering != null) "Wheel rotation follows the recorded steering channel."
-                    else "No recorded steering channel in this lap; the wheel remains centred until an estimator is added.",
+                    when {
+                        recordedSteering != null ->
+                            "The archive steering channel is used when present; the geometry estimate remains available as a cross-check."
+                        steeringEstimate != null ->
+                            "Geometry estimate from a 50 m path window. Baseline wheelbase and steering ratio are assumptions, not measured RB21 setup values."
+                        else ->
+                            "Estimate unavailable here: continuous X/Y and distance data are required across the 50 m window."
+                    },
                     color = TextMuted,
                     fontSize = 8.sp
                 )
             }
         }
         Text(
-            "ORIGINAL RB21 IMAGE · LIVE TELEMETRY OVERLAY",
+            "SUPPLIED RB21 IMAGE · LIVE TELEMETRY OVERLAY · GEOMETRIC STEERING ESTIMATE",
             color = Color(0xFF8DADE0),
-            fontSize = 9.sp,
+            fontSize = 8.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 0.7.sp
+            letterSpacing = 0.4.sp
         )
     }
 }
