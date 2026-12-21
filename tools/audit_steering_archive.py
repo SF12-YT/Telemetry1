@@ -146,7 +146,7 @@ def centred_curvature(distance: list[float], xs: list[float], ys: list[float],
 def audit(root: dict[str, Any], max_gap_s: float = 0.5,
           window_m: float = 25.0,
           expected_lap_length_m: float | None = None,
-          edge_tolerance_m: float = 50.0) -> dict[str, Any]:
+          edge_tolerance_m: float | None = None) -> dict[str, Any]:
     data = root.get("tel", root)
     if not isinstance(data, dict):
         raise ValueError("Expected a telemetry object or {'tel': telemetry}.")
@@ -299,6 +299,12 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
     internal_missing_ranges: list[list[float]] = []
     coverage_fraction = None
     underlying_coverage_class = "unknown_coverage"
+    effective_edge_tolerance_m = (
+        edge_tolerance_m if edge_tolerance_m is not None
+        else expected_lap_length_m * 0.025
+        if expected_lap_length_m is not None and expected_lap_length_m > 0
+        else None
+    )
     if expected_lap_length_m is not None and expected_lap_length_m > 0:
         first = merged[0][0] if merged else expected_lap_length_m
         last = merged[-1][1] if merged else 0.0
@@ -326,8 +332,8 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
         elif (
             coverage_fraction >= 0.95
             and not has_internal_gap
-            and (leading_missing_range is None or leading_missing_range[1] <= edge_tolerance_m)
-            and (trailing_missing_range is None or expected_lap_length_m - trailing_missing_range[0] <= edge_tolerance_m)
+            and (leading_missing_range is None or leading_missing_range[1] <= effective_edge_tolerance_m)
+            and (trailing_missing_range is None or expected_lap_length_m - trailing_missing_range[0] <= effective_edge_tolerance_m)
         ):
             if leading_missing_range is None and trailing_missing_range is None:
                 underlying_coverage_class = "verified_continuous_full_lap"
@@ -402,6 +408,8 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
             "distance_span_m": distance_span,
             "expected_lap_length_m": expected_lap_length_m,
             "coverage_fraction": coverage_fraction,
+            "edge_tolerance_m": effective_edge_tolerance_m,
+            "full_lap_coverage_threshold_fraction": 0.95,
             "leading_missing_range": leading_missing_range,
             "internal_missing_ranges": internal_missing_ranges,
             "trailing_missing_range": trailing_missing_range,
@@ -481,7 +489,8 @@ def main() -> None:
     parser.add_argument("--max-gap-s", type=float, default=0.5)
     parser.add_argument("--window-m", type=float, default=25.0)
     parser.add_argument("--expected-lap-length-m", type=float)
-    parser.add_argument("--edge-tolerance-m", type=float, default=50.0)
+    parser.add_argument("--edge-tolerance-m", type=float,
+                        help="Override default edge tolerance (2.5%% of lap length)")
     args = parser.parse_args()
 
     root = json.loads(args.input.read_text(encoding="utf-8"))
