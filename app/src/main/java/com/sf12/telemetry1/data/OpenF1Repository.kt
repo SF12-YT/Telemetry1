@@ -137,6 +137,9 @@ fun activeRaceControlFlag(
 
 private const val BLUE_FLAG_VISIBLE_SECONDS = 15L
 
+internal fun telemetrySampleDate(lapStart: Instant, lapElapsedSeconds: Double): Instant =
+    lapStart.plusMillis((lapElapsedSeconds * 1000.0).toLong())
+
 data class F1Session(
     val key: Int,
     val name: String,
@@ -568,13 +571,12 @@ class TelemetryRepository {
                 val elapsed = times.numberAt(i) ?: continue
                 add(
                     TelemetryPoint(
-                        // TracingInsights telemetry "time" is session-relative
-                        // (FastF1 Telemetry.Time), not lap-relative. Convert it
-                        // back to an offset from this lap's actual start before
-                        // adding it to LapStartDate. Without this subtraction,
-                        // each driver's map position is shifted by their session
-                        // clock and drivers appear at unrelated places on track.
-                        date = lap.dateStart.plusMillis(((elapsed - lap.sessionStartSeconds) * 1000.0).toLong()),
+                        // Each per-lap telemetry file stores time relative to
+                        // the start of that lap (0..lap duration). The separate
+                        // laptimes table's sesT field is session-relative and must
+                        // not be subtracted here; doing so shifts telemetry hours
+                        // before the lap and prevents race-control events aligning.
+                        date = telemetrySampleDate(lap.dateStart, elapsed),
                         speed = speed?.numberAt(i) ?: 0.0,
                         rpm = (rpm?.numberAt(i) ?: 0.0).toInt(),
                         gear = (gear?.numberAt(i) ?: 0.0).toInt(),
