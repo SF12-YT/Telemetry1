@@ -1696,11 +1696,6 @@ private fun CircuitMapPanel(
     val selectedRelativeDistance = if (a.relativeDistance != null && b.relativeDistance != null) {
         a.relativeDistance + (b.relativeDistance - a.relativeDistance) * fraction
     } else a.relativeDistance ?: b.relativeDistance
-    val nearest = if (currentX != null && currentY != null) info.corners.minByOrNull { corner ->
-        val dx = (corner.x - currentX) / spanX
-        val dy = (corner.y - currentY) / spanY
-        dx * dx + dy * dy
-    } else null
     val targetTimeMillis = a.date.toEpochMilli() +
         ((b.date.toEpochMilli() - a.date.toEpochMilli()) * fraction).toLong()
     val followEntry = gridDrivers.firstOrNull { it.driver.number == followDriverNumber }
@@ -1712,6 +1707,11 @@ private fun CircuitMapPanel(
     }
     val currentX = focusPosition?.first ?: (if (a.x != null && b.x != null) a.x + (b.x - a.x) * fraction else a.x ?: b.x)
     val currentY = focusPosition?.second ?: (if (a.y != null && b.y != null) a.y + (b.y - a.y) * fraction else a.y ?: b.y)
+    val nearest = if (currentX != null && currentY != null) info.corners.minByOrNull { corner ->
+        val dx = (corner.x - currentX) / spanX
+        val dy = (corner.y - currentY) / spanY
+        dx * dx + dy * dy
+    } else null
     val gridDots = remember(gridDrivers, targetTimeMillis, gridSelection, dotMode, selectedRelativeDistance) {
         gridDrivers.filter { gridSelection == null || it.driver.number in gridSelection }.mapNotNull { entry ->
             val positionForDot = when (dotMode) {
