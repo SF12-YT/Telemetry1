@@ -1390,7 +1390,7 @@ private fun RedBullSteeringWheelPanel(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionHeading("STEERING WHEEL", "Red Bull · $year · \${driver.acronym}")
+        SectionHeading("STEERING WHEEL", "Red Bull · $year · ${driver.acronym}")
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF10151D)),
