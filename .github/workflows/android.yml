@@ -29,6 +29,18 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Audit archived steering telemetry (diagnostic only)
+        run: |
+          python -m py_compile tools/audit_steering_archive.py
+          mkdir -p /tmp/steering-audit
+          for year in 2018 2021 2025; do
+            url="https://raw.githubusercontent.com/TracingInsights/${year}/main/Abu%20Dhabi%20Grand%20Prix/Practice%201/VER/1_tel.json"
+            file="/tmp/steering-audit/${year}-abu-dhabi-ver-lap1.json"
+            curl --fail --location --silent --show-error "$url" --output "$file"
+            echo "===== TracingInsights/${year} ====="
+            python tools/audit_steering_archive.py "$file" --year "$year" --session "Abu Dhabi Grand Prix / Practice 1" --driver VER --lap 1
+          done
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
