@@ -172,7 +172,11 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
     valid_geometry_sample_count = sum(row is not None for row in rows)
     dts: list[float] = []
     temporal_boundaries = {"non_positive_dt": 0, "gap_exceeds_threshold": 0}
-    data_boundaries = {"invalid_endpoint_sample": 0, "distance_regression": 0}
+    data_boundaries = {
+        "invalid_endpoint_sample": 0,
+        "distance_regression": 0,
+        "non_positive_distance_delta": 0,
+    }
     duplicate_xy = 0
     valid_pairs = 0
     chord_sum = 0.0
@@ -221,6 +225,9 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
         if dd < -0.5:
             data_boundaries["distance_regression"] += 1
             finish_segment()
+        elif dd <= 0:
+            data_boundaries["non_positive_distance_delta"] += 1
+            finish_segment()
 
         if dt > 0 and dd > 0:
             distance_jumps.append({
@@ -229,7 +236,7 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
                 "speed_comparison_status": "unverified_units",
             })
 
-        pair_valid = dt > 0 and dt <= max_gap_s and dd >= -0.5
+        pair_valid = dt > 0 and dt <= max_gap_s and dd > 0
         if pair_valid:
             chord = math.hypot(x - px, y - py)
             valid_pairs += 1
@@ -349,6 +356,7 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
     geometry_ok = (
         ratio is not None and 8.0 <= ratio <= 12.0
         and data_boundaries["distance_regression"] == 0
+        and data_boundaries["non_positive_distance_delta"] == 0
         and data_boundaries["invalid_endpoint_sample"] == 0
         and duplicate_pct <= 2.0
     )
@@ -367,8 +375,8 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
         - min((row[3] for row in rows if row is not None), default=0.0)
     )
     valid_samples_per_km = (
-        valid_geometry_sample_count * 1000.0 / distance_span
-        if distance_span > 0 else None
+        valid_geometry_sample_count * 1000.0 / interval_union_covered_m
+        if interval_union_covered_m > 0 else None
     )
 
 
