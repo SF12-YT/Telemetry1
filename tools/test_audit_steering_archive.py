@@ -102,6 +102,7 @@ class SteeringArchiveAuditTests(unittest.TestCase):
             telemetry(
                 times=times,
                 xs=[d * 10 for d in distances],
+                ys=[0.0] * len(distances),
                 distances=distances,
             ),
             expected_lap_length_m=5.0,
