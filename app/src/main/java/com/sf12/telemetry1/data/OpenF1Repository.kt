@@ -238,6 +238,7 @@ data class TelemetryPoint(
     val throttle: Double,
     val brake: Boolean,
     val drs: Int,
+    val steeringAngle: Double? = null,
     val x: Double? = null,
     val y: Double? = null,
     val distance: Double? = null,
@@ -683,6 +684,7 @@ class TelemetryRepository {
         val throttle = tel.optJSONArray("throttle")
         val brake = tel.optJSONArray("brake")
         val drs = tel.optJSONArray("drs")
+        val steering = tel.optJSONArray("steering")
         val x = tel.optJSONArray("x")
         val y = tel.optJSONArray("y")
         val distance = tel.optJSONArray("distance")
@@ -710,6 +712,7 @@ class TelemetryRepository {
                         throttle = throttle?.numberAt(i) ?: 0.0,
                         brake = (brake?.numberAt(i) ?: 0.0) != 0.0,
                         drs = (drs?.numberAt(i) ?: 0.0).toInt(),
+                        steeringAngle = steering?.numberAt(i),
                         x = x?.numberAt(i),
                         y = y?.numberAt(i),
                         distance = distance?.numberAt(i),
