@@ -1557,7 +1557,11 @@ private fun BottomTelemetryDock(
                     Text(driver?.acronym ?: "DRIVER", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
                     Text("LAP ${lap?.number ?: "—"}  ·  ${driver?.teamName.orEmpty()}", color = TextMuted, fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                RaceFlagBadge(flag = activeFlag?.flag)
+                RaceFlagBadge(
+                    flag = activeFlag?.flag,
+                    vscEnding = activeFlag?.flag.equals("VSC", ignoreCase = true) &&
+                        activeFlag?.message?.contains("ENDING", ignoreCase = true) == true
+                )
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.weight(0.8f)) {
                     Text("${speed.roundToInt()}", color = Color(0xFFFF5A60), fontSize = 27.sp, fontWeight = FontWeight.Black)
                     Text("KM/H", color = TextMuted, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
@@ -1635,7 +1639,7 @@ private fun BottomTelemetryDock(
 }
 
 @Composable
-private fun RaceFlagBadge(flag: String?) {
+private fun RaceFlagBadge(flag: String?, vscEnding: Boolean = false) {
     val normalized = flag?.uppercase()?.trim()
     if (normalized !in setOf("RED", "YELLOW", "DOUBLE YELLOW", "GREEN", "CHEQUERED", "CHECKERED", "BLACK AND WHITE", "BLUE", "SC", "VSC")) return
 
@@ -1666,7 +1670,22 @@ private fun RaceFlagBadge(flag: String?) {
                 Modifier.fillMaxSize().background(Color(0xFFFACC15)),
                 contentAlignment = Alignment.Center
             ) {
-                Text(normalized, color = Color(0xFF302600), fontSize = 8.sp, fontWeight = FontWeight.Black)
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(normalized, color = Color(0xFF302600), fontSize = 8.sp, fontWeight = FontWeight.Black)
+                    if (normalized == "VSC" && vscEnding) {
+                        Text(
+                            "ENDING",
+                            color = Color(0xFF302600),
+                            fontSize = 4.sp,
+                            lineHeight = 4.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
             }
             "DOUBLE YELLOW" -> Row(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFFFD84D)))
