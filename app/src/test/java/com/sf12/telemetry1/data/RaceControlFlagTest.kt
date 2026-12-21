@@ -25,6 +25,38 @@ class RaceControlFlagTest {
     )
 
     @Test
+    fun activeRaceDefaultsToGreenUntilAnEventOverridesIt() {
+        val events = listOf(event(5, "YELLOW", "Track"), event(12, "CLEAR", "Track"))
+
+        assertEquals("GREEN", activeRaceControlFlag(emptyList(), t0, 4, 1, defaultGreen = true)?.flag)
+        assertEquals("YELLOW", activeRaceControlFlag(events, t0.plusSeconds(8), 4, 1, defaultGreen = true)?.flag)
+        assertEquals("GREEN", activeRaceControlFlag(events, t0.plusSeconds(15), 4, 1, defaultGreen = true)?.flag)
+        assertNull(activeRaceControlFlag(emptyList(), t0, 4, 1, defaultGreen = false))
+    }
+
+    @Test
+    fun blueFlagNotificationExpiresAndDoesNotAffectOtherDrivers() {
+        val events = listOf(event(5, "BLUE", "Driver", driver = 77))
+
+        assertEquals("BLUE", activeRaceControlFlag(events, t0.plusSeconds(10), 77, 1)?.flag)
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(21), 77, 1))
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(10), 23, 1))
+    }
+
+    @Test
+    fun globalYellowOverridesBlueAndClearRestoresDefaultGreen() {
+        val events = listOf(
+            event(5, "BLUE", "Driver", driver = 77),
+            event(6, "YELLOW", "Track"),
+            event(10, "CLEAR", "Track")
+        )
+
+        assertEquals("YELLOW", activeRaceControlFlag(events, t0.plusSeconds(8), 77, 1, defaultGreen = true)?.flag)
+        assertEquals("BLUE", activeRaceControlFlag(events, t0.plusSeconds(12), 77, 1, defaultGreen = true)?.flag)
+        assertEquals("GREEN", activeRaceControlFlag(events, t0.plusSeconds(30), 77, 1, defaultGreen = true)?.flag)
+    }
+
+    @Test
     fun playbackTimeControlsWhichFlagIsVisible() {
         val events = listOf(
             event(5, "YELLOW", "Track"),
