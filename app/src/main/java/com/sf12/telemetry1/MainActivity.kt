@@ -1276,6 +1276,21 @@ private fun RedBullSteeringWheelPanel(
     lap: F1Lap?,
     year: Int
 ) {
+    if (driver?.teamName?.contains("Red Bull", ignoreCase = true) != true) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF10151D)),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Text(
+                "This steering-wheel preset is Red Bull only. Select a Red Bull driver to view it.",
+                modifier = Modifier.padding(16.dp),
+                color = TextMuted,
+                fontSize = 12.sp
+            )
+        }
+        return
+    }
     if (points.isEmpty()) return
     val bounded = position.coerceIn(0f, points.lastIndex.toFloat())
     val lower = bounded.toInt()
