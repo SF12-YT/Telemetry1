@@ -249,6 +249,8 @@ private fun Telemetry1App() {
     val isPracticeOrQualifying = selectedSession?.name?.uppercase()?.let {
         it.contains("PRACTICE") || it.contains("QUALIFY")
     } == true
+    var playbackIndex by remember { mutableIntStateOf(0) }
+    var playbackPosition by remember { mutableFloatStateOf(0f) }
     val selectedGridEntries = gridTelemetry.filter { gridSelection == null || it.driver.number in gridSelection.orEmpty() }
     val activeFollowDriverNumber = selectedGridEntries.firstOrNull { it.driver.number == followDriverNumber }?.driver?.number
         ?: selectedGridEntries.firstOrNull()?.driver?.number
@@ -257,8 +259,6 @@ private fun Telemetry1App() {
         ?: selectedGridEntries.firstOrNull()
     val comparisonGridEntry = selectedGridEntries.firstOrNull { it.driver.number != followedGridEntry?.driver?.number }
     val graphPlayheadPoint = telemetry.getOrNull(playbackPosition.roundToInt().coerceIn(0, (telemetry.size - 1).coerceAtLeast(0)))
-    var playbackIndex by remember { mutableIntStateOf(0) }
-    var playbackPosition by remember { mutableFloatStateOf(0f) }
     var playbackOffsets by remember { mutableStateOf(emptyList<Long>()) }
     var isPlaying by remember { mutableStateOf(false) }
     var playbackSpeed by remember { mutableStateOf(1.0f) }
