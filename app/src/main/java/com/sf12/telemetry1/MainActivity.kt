@@ -81,6 +81,7 @@ import com.sf12.telemetry1.data.Telemetry1BrakingEstimator
 import com.sf12.telemetry1.data.F1Driver
 import com.sf12.telemetry1.R
 import com.sf12.telemetry1.data.GridDriverTelemetry
+import com.sf12.telemetry1.data.DriverPositionSeries
 import com.sf12.telemetry1.data.F1Lap
 import com.sf12.telemetry1.data.F1Session
 import com.sf12.telemetry1.data.Meeting
@@ -236,6 +237,7 @@ private fun Telemetry1App() {
     }
     var selectedMetrics by remember { mutableStateOf(setOf(TelemetryMetric.SPEED)) }
     var gridTelemetry by remember { mutableStateOf(emptyList<GridDriverTelemetry>()) }
+    var sessionPositions by remember { mutableStateOf(emptyList<DriverPositionSeries>()) }
     var gridLoading by remember { mutableStateOf(false) }
     var showGrid by remember { mutableStateOf(false) }
     var gridSelection by remember { mutableStateOf<Set<Int>?>(null) }
@@ -592,14 +594,25 @@ private fun Telemetry1App() {
         val lap = selectedLap
         if ((!showGrid && !isPracticeOrQualifying) || session == null || lap == null) {
             gridTelemetry = emptyList()
+            sessionPositions = emptyList()
             return@LaunchedEffect
         }
         gridLoading = true
         try {
             val referenceTime = lap.dateStart.plusMillis((lap.durationSeconds * 500.0).toLong())
-            gridTelemetry = repository.getGridTelemetry(session.key, referenceTime)
+            coroutineScope {
+                val gridRequest = async { repository.getGridTelemetry(session.key, referenceTime) }
+                val positionsRequest = async {
+                    if (isPracticeOrQualifying) repository.getAllDriverPositions(session.key) else emptyList()
+                }
+                gridTelemetry = gridRequest.await()
+                sessionPositions = positionsRequest.await()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             gridTelemetry = emptyList()
+            sessionPositions = emptyList()
         } finally {
             gridLoading = false
         }
@@ -964,7 +977,7 @@ private fun Telemetry1App() {
                                 )
                             } else {
                                 AllDriverPositionChart(
-                                    drivers = selectedGridEntries,
+                                    drivers = sessionPositions,
                                     playheadTimeMillis = graphPlayheadPoint?.date?.toEpochMilli()
                                         ?: telemetry.firstOrNull()?.date?.toEpochMilli(),
                                     viewMode = graphViewMode
@@ -1517,14 +1530,14 @@ private fun DriverComparisonChart(
 
 @Composable
 private fun AllDriverPositionChart(
-    drivers: List<GridDriverTelemetry>,
+    drivers: List<DriverPositionSeries>,
     playheadTimeMillis: Long?,
     viewMode: GraphViewMode
 ) {
-    val dated = drivers.map { entry -> entry to entry.points.filter { it.relativeDistance != null } }
+    val dated = drivers.map { entry -> entry to entry.points }
         .filter { it.second.isNotEmpty() }
-    val minTime = dated.flatMap { it.second }.minOfOrNull { it.date.toEpochMilli() }
-    val maxTime = dated.flatMap { it.second }.maxOfOrNull { it.date.toEpochMilli() }
+    val minTime = dated.flatMap { it.second }.minOfOrNull { it.timestampMillis }
+    val maxTime = dated.flatMap { it.second }.maxOfOrNull { it.timestampMillis }
     Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("ALL-DRIVER TRACK POSITIONS", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1558,7 +1571,8 @@ private fun AllDriverPositionChart(
                             val path = Path()
                             visible.forEachIndexed { index, point ->
                                 val x = ((point.date.toEpochMilli().toDouble() - xMin) / (xMax - xMin).coerceAtLeast(1.0)).toFloat() * size.width
-                                val y = size.height - (point.relativeDistance ?: 0.0).toFloat().coerceIn(0f, 1f) * (size.height - 8.dp.toPx()) - 4.dp.toPx()
+                                val maxPosition = dated.flatMap { it.second }.maxOfOrNull { it.position }?.coerceAtLeast(2) ?: 20
+                                val y = ((point.position - 1).toFloat() / (maxPosition - 1).toFloat()).coerceIn(0f, 1f) * (size.height - 8.dp.toPx()) + 4.dp.toPx()
                                 if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                             }
                             drawPath(path, teamDotColor(entry.driver.teamColour), style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round))
@@ -1569,7 +1583,7 @@ private fun AllDriverPositionChart(
                         drawLine(Color.White.copy(alpha = 0.75f), androidx.compose.ui.geometry.Offset(cursorX, 0f), androidx.compose.ui.geometry.Offset(cursorX, size.height), 1.dp.toPx())
                     }
                 }
-                Text(if (viewMode == GraphViewMode.STILL) "Full available session window · lap distance on vertical axis" else "Moving time window · follows the selected lap playhead", color = TextMuted, fontSize = 9.sp)
+                Text(if (viewMode == GraphViewMode.STILL) "Full session timeline · P1 at the top; archived lap classifications" else "Moving session-time window · follows the selected telemetry playhead", color = TextMuted, fontSize = 9.sp)
             }
         }
     }
