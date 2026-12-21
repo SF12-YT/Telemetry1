@@ -1361,17 +1361,17 @@ private fun RedBullSteeringWheelPanel(
                     } else {
                         Text("Uploaded steering-wheel image could not be loaded.", color = Color.White, fontSize = 10.sp)
                     }
-                    BoxWithConstraints(
-                        modifier = Modifier.align(Alignment.TopStart)
-                            .offset(x = maxWidth * 0.342f, y = maxHeight * 0.151f)
-                            .width(maxWidth * 0.316f)
-                            .height(maxHeight * 0.207f)
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+                    BoxWithConstraints(modifier = Modifier.align(Alignment.TopStart)) {
+                        Box(
+                            modifier = Modifier.offset(x = maxWidth * 0.342f, y = maxHeight * 0.151f)
+                                .width(maxWidth * 0.316f)
+                                .height(maxHeight * 0.207f)
                         ) {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
                             Row(
                                 verticalAlignment = Alignment.Bottom,
                                 horizontalArrangement = Arrangement.Center
@@ -1439,6 +1439,7 @@ private fun RedBullSteeringWheelPanel(
                                     fontSize = 6.sp,
                                     fontWeight = FontWeight.Black
                                 )
+                            }
                             }
                         }
                     }
