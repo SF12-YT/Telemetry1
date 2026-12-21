@@ -1358,6 +1358,11 @@ private fun RedBullSteeringWheelPanel(
     val b = points[upper]
     val speed = a.speed + (b.speed - a.speed) * fraction
     val rpm = (a.rpm + (b.rpm - a.rpm) * fraction).roundToInt()
+    val interpolatedTimeMillis = a.date.toEpochMilli() +
+        ((b.date.toEpochMilli() - a.date.toEpochMilli()) * fraction).toLong()
+    val lapElapsedSeconds = (
+        interpolatedTimeMillis - points.first().date.toEpochMilli()
+    ).coerceAtLeast(0L) / 1000.0
     val gear = if (fraction < 0.5f) a.gear else b.gear
     val drs = if (fraction < 0.5f) a.drs else b.drs
     val recordedSteering = when {
@@ -1466,7 +1471,7 @@ private fun RedBullSteeringWheelPanel(
                                     }
 
                                     Row(modifier = Modifier.weight(0.54f)) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                             WheelDisplayCell(
                                                 "SPEED",
                                                 speed.roundToInt().toString(),
@@ -1500,7 +1505,7 @@ private fun RedBullSteeringWheelPanel(
                                         WheelDisplayCell(
                                             "GEAR",
                                             if (gear > 0) gear.toString() else "N",
-                                            Modifier.weight(1f),
+                                            Modifier.weight(1f).fillMaxHeight(),
                                             valueSize = 18,
                                             valueColor = Color.White
                                         )
@@ -1546,7 +1551,7 @@ private fun RedBullSteeringWheelPanel(
                                         )
                                         WheelDisplayCell(
                                             "LAP TIME",
-                                            wheelLapTime(lap?.durationSeconds),
+                                            wheelLapTime(lapElapsedSeconds),
                                             Modifier.weight(1.2f),
                                             valueSize = 7,
                                             valueColor = Color(0xFFFFD08A)
