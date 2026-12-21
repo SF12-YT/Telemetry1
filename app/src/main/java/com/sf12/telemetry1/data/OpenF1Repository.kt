@@ -16,7 +16,9 @@ import java.net.URLEncoder
 import java.text.Normalizer
 import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -686,10 +688,18 @@ class TelemetryRepository {
 
     private companion object { const val TEXT_CACHE_MAX_ENTRIES = 128 }
 
-    private fun parseInstant(value: String): Instant? = try {
+    internal fun parseInstant(value: String): Instant? = try {
         Instant.parse(value)
     } catch (_: Exception) {
-        try { OffsetDateTime.parse(value).toInstant() } catch (_: Exception) { null }
+        try {
+            OffsetDateTime.parse(value).toInstant()
+        } catch (_: Exception) {
+            // TracingInsights laptimes.json stores lSD as timezone-free ISO
+            // timestamps. These are UTC (they align with OpenF1 race-control
+            // dates), so interpret them as UTC rather than falling back to
+            // session-relative seconds near the Unix epoch.
+            try { LocalDateTime.parse(value).toInstant(ZoneOffset.UTC) } catch (_: Exception) { null }
+        }
     }
 
     private fun JSONObject.text(key: String): String? {
