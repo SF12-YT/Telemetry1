@@ -1297,8 +1297,8 @@ private fun WheelDisplayCell(
             Text(
                 label,
                 color = labelColor,
-                fontSize = 2.6.sp,
-                lineHeight = 2.6.sp,
+                fontSize = 2.5.sp,
+                lineHeight = 2.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 softWrap = false
