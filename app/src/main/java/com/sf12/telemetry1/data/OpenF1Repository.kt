@@ -426,11 +426,6 @@ class TelemetryRepository {
         }.sortedBy { it.date }
     }
 
-    private fun isSafetyCarMessage(category: String, message: String): Boolean {
-        val text = "$category $message".uppercase()
-        return "SAFETY CAR" in text || Regex("\\bVSC\\b").containsMatchIn(text)
-    }
-
     internal fun inferRaceControlFlag(flag: String, category: String, message: String): String? {
         if (flag.isNotBlank()) return flag
         val text = "$category $message".uppercase()
