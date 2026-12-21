@@ -25,6 +25,14 @@ class RaceControlFlagTest {
     )
 
     @Test
+    fun telemetrySamplesUseLapRelativeTimeWithoutSubtractingSessionClock() {
+        val lapStart = Instant.parse("2025-05-18T13:41:30.037Z")
+
+        assertEquals(lapStart, telemetrySampleDate(lapStart, 0.0))
+        assertEquals(lapStart.plusMillis(92_728), telemetrySampleDate(lapStart, 92.728))
+    }
+
+    @Test
     fun marshalSectorParserAcceptsOpenF1IdsBeyondTimingSectors() {
         val repository = TelemetryRepository()
 
