@@ -1407,17 +1407,10 @@ private fun RedBullSteeringWheelPanel(
             ) {
                 val imageAspect = 1914f / 842f
                 val imageScale = 1.0f
-                // Reserve one constant diagonal-sized viewport. The rotated image and
-                // its LCD overlay move inside it; telemetry rows never trigger reflow.
+                // Keep the viewport a fixed square-plus-margin at every steering angle.
+                // This reserves the full 90° rotated width once, without angle-driven reflow.
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    // Reserve enough vertical space for the wheel's rotated bounding box.
-                    // The 24dp allowance keeps 12dp clear at the top and bottom at +/-90°.
-                    val rotationRadians = Math.toRadians(wheelVisualRotation.toDouble())
-                    val rotatedHeightScale = (
-                        kotlin.math.abs(kotlin.math.cos(rotationRadians)) / imageAspect +
-                            kotlin.math.abs(kotlin.math.sin(rotationRadians))
-                        ).toFloat()
-                    val wheelViewportHeight = maxWidth * rotatedHeightScale + 24.dp
+                    val wheelViewportHeight = maxWidth + 24.dp
                     Box(
                         modifier = Modifier.fillMaxWidth()
                             .height(wheelViewportHeight)
@@ -1426,7 +1419,6 @@ private fun RedBullSteeringWheelPanel(
                             modifier = Modifier.fillMaxWidth(imageScale)
                                 .aspectRatio(imageAspect)
                                 .align(Alignment.Center)
-                                .offset(y = (-2).dp)
                                 .graphicsLayer {
                                     rotationZ = wheelVisualRotation
                                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
@@ -1450,11 +1442,11 @@ private fun RedBullSteeringWheelPanel(
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 Column(
                                     modifier = Modifier.offset(
-                                        x = maxWidth * 0.376f,
-                                        y = maxHeight * 0.118f
+                                        x = maxWidth * 0.380f,
+                                        y = maxHeight * 0.126f
                                     )
-                                        .width(maxWidth * 0.198f)
-                                        .height(maxHeight * 0.274f)
+                                        .width(maxWidth * 0.194f)
+                                        .height(maxHeight * 0.264f)
                                         .clip(RoundedCornerShape(1.5.dp))
                                         .background(Color(0xF20A0E14))
                                         .border(0.8.dp, Color(0xFFCFD5DC))
