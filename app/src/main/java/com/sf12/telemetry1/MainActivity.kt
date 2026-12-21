@@ -182,6 +182,7 @@ private data class MetricSeries(
     val maximum: Double
 )
 
+private enum class AppPage(val label: String) { GRAPHS("GRAPHS"), TRACK("TRACK"), TIMING("TIMING"), RACE_CONTROL("RACE CONTROL") }
 private enum class GraphViewMode { STILL, PLAYBACK }
 private enum class CircuitDotMode { COMPARISON, LIVE }
 private enum class SessionAnalysisGraph { DRIVER_COMPARISON, ALL_DRIVER_POSITIONS }
@@ -197,6 +198,24 @@ private fun teamDotColor(value: String): Color = try {
     Color(android.graphics.Color.parseColor(normalized))
 } catch (_: Exception) {
     Color(0xFFE53935)
+}
+
+private fun driverDotColor(driver: F1Driver): Color {
+    val team = driver.teamName.lowercase(Locale.ROOT)
+    val historical = when {
+        "red bull" in team -> "3671C6"
+        "ferrari" in team -> "E8002D"
+        "mclaren" in team -> "FF8000"
+        "mercedes" in team -> "27F4D2"
+        "aston martin" in team -> "229971"
+        "alpine" in team -> "0093CC"
+        "williams" in team -> "64C4FF"
+        team == "rb" || "visa cash app rb" in team || "alphatauri" in team -> "6692FF"
+        "haas" in team -> "B6BABD"
+        "sauber" in team -> "52E252"
+        else -> null
+    }
+    return teamDotColor(historical ?: driver.teamColour)
 }
 
 private fun tCamDotColor(value: String): Color {
@@ -294,6 +313,7 @@ private fun Telemetry1App() {
     var sessionSectorTimes by remember { mutableStateOf(emptyList<SessionSectorTime>()) }
     var sectorBenchmarks by remember { mutableStateOf(SectorBenchmarks()) }
     var drawerOpen by remember { mutableStateOf(false) }
+    var selectedPage by remember { mutableStateOf(AppPage.GRAPHS) }
 
     // Keep the running animation loop connected to current selections and preload state
     // without cancelling it when the next lap is installed.
@@ -497,7 +517,9 @@ private fun Telemetry1App() {
         brakeCalibration = BrakeCalibration.fallback()
         brakeCalibrationBusy = true
         try {
-            val calibrationLaps = selectCalibrationLaps(laps, 10)
+            // Use every completed lap for this driver's session-wide lift-off baseline.
+            // Sampling only ten laps can miss changing fuel, tyre and track conditions.
+            val calibrationLaps = laps.sortedBy { it.number }
             val sessionSamples = coroutineScope {
                 val semaphore = Semaphore(3)
                 calibrationLaps.map { calibrationLap ->
@@ -829,7 +851,7 @@ private fun Telemetry1App() {
                 start = 18.dp,
                 top = 22.dp,
                 end = 18.dp,
-                bottom = 160.dp
+                bottom = 176.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -871,94 +893,75 @@ private fun Telemetry1App() {
             }
 
             if (telemetry.isNotEmpty() && selectedLap != null) {
-                item {
-                    LapOverview(
-                        driver = selectedDriver,
-                        meeting = selectedMeeting,
-                        session = selectedSession,
-                        lap = selectedLap!!,
-                        points = telemetry
-                    )
-                }
-
-                item {
-                    PlaybackPanel(
-                        points = telemetry,
-                        position = playbackPosition,
-                        playing = isPlaying,
-                        speed = playbackSpeed,
-                        autoplayNextLap = autoplayNextLap,
-                        onAutoplayChange = { autoplayNextLap = it },
-                        onIndexChange = { newPosition ->
-                            playbackPosition = newPosition.coerceIn(0f, telemetry.lastIndex.toFloat())
-                            playbackIndex = newPosition.roundToInt().coerceIn(0, telemetry.lastIndex)
-                        },
-                        onScrubStart = { isPlaying = false },
-                        onScrubFinished = { resumePlayback -> if (resumePlayback) isPlaying = true },
-                        onPlayPause = {
-                            if (playbackPosition >= telemetry.lastIndex) {
-                                playbackPosition = 0f
-                                playbackIndex = 0
-                            }
-                            isPlaying = !isPlaying
-                        },
-                        onRestart = {
-                            playbackPosition = 0f
-                            playbackIndex = 0
-                            isPlaying = false
-                        },
-                        onSpeedChange = { playbackSpeed = it }
-                    )
-                }
-
-                item {
-                    CircuitMapPanel(
-                        info = circuitInfo,
-                        points = telemetry,
-                        position = playbackPosition,
-                        selectedDriver = selectedDriver,
-                        gridDrivers = gridTelemetry,
-                        gridLoading = gridLoading,
-                        showGrid = showGrid,
-                        onShowGridChange = { showGrid = it },
-                        gridSelection = gridSelection,
-                        onGridSelectionChange = { gridSelection = it },
-                        followCloseUp = followCloseUp,
-                        onFollowChange = { followCloseUp = it },
-                        dotMode = circuitDotMode,
-                        onDotModeChange = { circuitDotMode = it },
-                        followDriverNumber = activeFollowDriverNumber,
-                        onFollowDriverChange = { followDriverNumber = it },
-                        showSessionModes = isPracticeOrQualifying
-                    )
-                }
-
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (isPracticeOrQualifying) {
-                            SectionHeading("SESSION ANALYSIS", "FP / Qualifying · ${selectedGridEntries.size} drivers selected")
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(
-                                    selected = sessionAnalysisGraph == SessionAnalysisGraph.DRIVER_COMPARISON,
-                                    onClick = { sessionAnalysisGraph = SessionAnalysisGraph.DRIVER_COMPARISON },
-                                    label = { Text("DRIVER COMPARISON", fontSize = 9.sp) }
-                                )
-                                FilterChip(
-                                    selected = sessionAnalysisGraph == SessionAnalysisGraph.ALL_DRIVER_POSITIONS,
-                                    onClick = { sessionAnalysisGraph = SessionAnalysisGraph.ALL_DRIVER_POSITIONS },
-                                    label = { Text("ALL-DRIVER POSITIONS", fontSize = 9.sp) }
-                                )
-                            }
-                            GraphViewModeControls(graphViewMode) { graphViewMode = it }
-                            if (sessionAnalysisGraph == SessionAnalysisGraph.DRIVER_COMPARISON) {
+                when (selectedPage) {
+                    AppPage.GRAPHS -> item {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            SectionHeading("GRAPHS", "${selectedDriver?.acronym ?: "Driver"} · Lap ${selectedLap?.number ?: "—"}")
+                            if (isPracticeOrQualifying) {
+                                SectionHeading("SESSION ANALYSIS", "FP / Qualifying · ${selectedGridEntries.size} drivers selected")
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = sessionAnalysisGraph == SessionAnalysisGraph.DRIVER_COMPARISON,
+                                        onClick = { sessionAnalysisGraph = SessionAnalysisGraph.DRIVER_COMPARISON },
+                                        label = { Text("DRIVER COMPARISON", fontSize = 9.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = sessionAnalysisGraph == SessionAnalysisGraph.ALL_DRIVER_POSITIONS,
+                                        onClick = { sessionAnalysisGraph = SessionAnalysisGraph.ALL_DRIVER_POSITIONS },
+                                        label = { Text("ALL-DRIVER POSITIONS", fontSize = 9.sp) }
+                                    )
+                                }
+                                GraphViewModeControls(graphViewMode) { graphViewMode = it }
+                                if (sessionAnalysisGraph == SessionAnalysisGraph.DRIVER_COMPARISON) {
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(TelemetryMetric.SPEED, TelemetryMetric.THROTTLE, TelemetryMetric.BRAKE_STATE, TelemetryMetric.RPM).forEach { metric ->
+                                            FilterChip(
+                                                selected = comparisonMetric == metric,
+                                                onClick = { comparisonMetric = metric },
+                                                label = { Text(metric.label, fontSize = 10.sp) },
+                                                colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = metric.colour.copy(alpha = 0.22f),
+                                                    selectedLabelColor = metric.colour,
+                                                    labelColor = TextMuted
+                                                )
+                                            )
+                                        }
+                                    }
+                                    DriverComparisonChart(
+                                        first = followedGridEntry,
+                                        second = comparisonGridEntry,
+                                        metric = comparisonMetric,
+                                        playheadRelativeDistance = graphPlayheadPoint?.relativeDistance ?: 0.5,
+                                        viewMode = graphViewMode
+                                    )
+                                } else {
+                                    AllDriverPositionChart(
+                                        drivers = sessionPositions,
+                                        playheadTimeMillis = graphPlayheadPoint?.date?.toEpochMilli()
+                                            ?: telemetry.firstOrNull()?.date?.toEpochMilli(),
+                                        viewMode = graphViewMode
+                                    )
+                                }
+                            } else {
+                                SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
+                                GraphViewModeControls(graphViewMode) { graphViewMode = it }
                                 Row(
                                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    listOf(TelemetryMetric.SPEED, TelemetryMetric.THROTTLE, TelemetryMetric.BRAKE_STATE, TelemetryMetric.RPM).forEach { metric ->
+                                    TelemetryMetric.entries.forEach { metric ->
                                         FilterChip(
-                                            selected = comparisonMetric == metric,
-                                            onClick = { comparisonMetric = metric },
+                                            selected = metric in selectedMetrics,
+                                            onClick = {
+                                                selectedMetrics = when {
+                                                    metric in selectedMetrics && selectedMetrics.size > 1 -> selectedMetrics - metric
+                                                    metric !in selectedMetrics -> selectedMetrics + metric
+                                                    else -> selectedMetrics
+                                                }
+                                            },
                                             label = { Text(metric.label, fontSize = 10.sp) },
                                             colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
                                                 selectedContainerColor = metric.colour.copy(alpha = 0.22f),
@@ -968,62 +971,107 @@ private fun Telemetry1App() {
                                         )
                                     }
                                 }
-                                DriverComparisonChart(
-                                    first = followedGridEntry,
-                                    second = comparisonGridEntry,
-                                    metric = comparisonMetric,
-                                    playheadRelativeDistance = graphPlayheadPoint?.relativeDistance ?: 0.5,
-                                    viewMode = graphViewMode
-                                )
-                            } else {
-                                AllDriverPositionChart(
-                                    drivers = sessionPositions,
-                                    playheadTimeMillis = graphPlayheadPoint?.date?.toEpochMilli()
-                                        ?: telemetry.firstOrNull()?.date?.toEpochMilli(),
-                                    viewMode = graphViewMode
+                                MetricChart(
+                                    points = telemetry,
+                                    metrics = selectedMetrics,
+                                    playheadPosition = playbackPosition,
+                                    viewMode = graphViewMode,
+                                    calibration = brakeCalibration,
+                                    calibrating = brakeCalibrationBusy
                                 )
                             }
-                        } else {
-                            SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
-                            GraphViewModeControls(graphViewMode) { graphViewMode = it }
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                TelemetryMetric.entries.forEach { metric ->
-                                    FilterChip(
-                                        selected = metric in selectedMetrics,
-                                        onClick = {
-                                            selectedMetrics = when {
-                                                metric in selectedMetrics && selectedMetrics.size > 1 -> selectedMetrics - metric
-                                                metric !in selectedMetrics -> selectedMetrics + metric
-                                                else -> selectedMetrics
-                                            }
-                                        },
-                                        label = { Text(metric.label, fontSize = 10.sp) },
-                                        colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = metric.colour.copy(alpha = 0.22f),
-                                            selectedLabelColor = metric.colour,
-                                            labelColor = TextMuted
-                                        )
-                                    )
-                                }
-                            }
-                            MetricChart(
+                        }
+                    }
+                    AppPage.TRACK -> item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SectionHeading("TRACK", "${selectedMeeting?.name.orEmpty()} · ${selectedSession?.name.orEmpty()}")
+                            CircuitMapPanel(
+                                info = circuitInfo,
                                 points = telemetry,
-                                metrics = selectedMetrics,
-                                playheadPosition = playbackPosition,
-                                viewMode = graphViewMode,
-                                calibration = brakeCalibration,
-                                calibrating = brakeCalibrationBusy
+                                position = playbackPosition,
+                                selectedDriver = selectedDriver,
+                                gridDrivers = gridTelemetry,
+                                gridLoading = gridLoading,
+                                showGrid = showGrid,
+                                onShowGridChange = { showGrid = it },
+                                gridSelection = gridSelection,
+                                onGridSelectionChange = { gridSelection = it },
+                                followCloseUp = followCloseUp,
+                                onFollowChange = { followCloseUp = it },
+                                dotMode = circuitDotMode,
+                                onDotModeChange = { circuitDotMode = it },
+                                followDriverNumber = activeFollowDriverNumber,
+                                onFollowDriverChange = { followDriverNumber = it },
+                                showSessionModes = isPracticeOrQualifying
                             )
                         }
                     }
+                    AppPage.TIMING -> {
+                        item {
+                            SectionHeading("TIMING", "${selectedMeeting?.name.orEmpty()} · ${selectedSession?.name.orEmpty()}")
+                            LapOverview(
+                                driver = selectedDriver,
+                                meeting = selectedMeeting,
+                                session = selectedSession,
+                                lap = selectedLap!!,
+                                points = telemetry
+                            )
+                        }
+                        item {
+                            PlaybackPanel(
+                                points = telemetry,
+                                position = playbackPosition,
+                                playing = isPlaying,
+                                speed = playbackSpeed,
+                                autoplayNextLap = autoplayNextLap,
+                                onAutoplayChange = { autoplayNextLap = it },
+                                onIndexChange = { newPosition ->
+                                    playbackPosition = newPosition.coerceIn(0f, telemetry.lastIndex.toFloat())
+                                    playbackIndex = newPosition.roundToInt().coerceIn(0, telemetry.lastIndex)
+                                },
+                                onScrubStart = { isPlaying = false },
+                                onScrubFinished = { resumePlayback -> if (resumePlayback) isPlaying = true },
+                                onPlayPause = {
+                                    if (playbackPosition >= telemetry.lastIndex) {
+                                        playbackPosition = 0f
+                                        playbackIndex = 0
+                                    }
+                                    isPlaying = !isPlaying
+                                },
+                                onRestart = {
+                                    playbackPosition = 0f
+                                    playbackIndex = 0
+                                    isPlaying = false
+                                },
+                                onSpeedChange = { playbackSpeed = it }
+                            )
+                        }
+                        item {
+                            SectionHeading("SECTOR BENCHMARKS", "Purple = session best · green = personal best")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                (0..2).forEach { index ->
+                                    val best = sectorBenchmarks.personalBest.getOrNull(index)
+                                    val sessionBest = sectorBenchmarks.sessionBest.getOrNull(index)
+                                    StatTile("SECTOR ${index + 1}", best?.let(::formatLapTime) ?: "—", Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                    AppPage.RACE_CONTROL -> Unit
                 }
-
             }
 
-            item {
+            if (selectedPage == AppPage.RACE_CONTROL) {
+                item {
+                    RaceControlPage(
+                        events = raceControlEvents,
+                        radioEvents = teamRadioEvents,
+                        selectedDriver = selectedDriver
+                    )
+                }
+            }
+
+            if (selectedPage == AppPage.TIMING) item {
                 Text(
                     "DATA SOURCE  ·  TracingInsights historical archive",
                     color = TextMuted,
@@ -1049,7 +1097,7 @@ private fun Telemetry1App() {
                 )
             }
         }
-        if (telemetry.isNotEmpty() && selectedLap != null) {
+        if (telemetry.isNotEmpty() && selectedLap != null && selectedPage == AppPage.TIMING) {
             BottomTelemetryDock(
                 points = telemetry,
                 position = playbackPosition,
@@ -1068,8 +1116,35 @@ private fun Telemetry1App() {
                     val b = telemetry[hi].date.toEpochMilli()
                     (a + ((b - a) * fraction).toLong() - telemetry.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
                 },
-                modifier = Modifier.align(Alignment.BottomCenter)
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 116.dp)
             )
+        }
+        Column(modifier = Modifier.align(Alignment.BottomCenter)) {
+            if (telemetry.isNotEmpty() && selectedLap != null) {
+                SharedPlaybackBar(
+                    points = telemetry,
+                    position = playbackPosition,
+                    playing = isPlaying,
+                    onPositionChange = { value ->
+                        isPlaying = false
+                        playbackPosition = value.coerceIn(0f, telemetry.lastIndex.toFloat())
+                        playbackIndex = playbackPosition.roundToInt().coerceIn(0, telemetry.lastIndex)
+                    },
+                    onPlayPause = {
+                        if (playbackPosition >= telemetry.lastIndex) {
+                            playbackPosition = 0f
+                            playbackIndex = 0
+                        }
+                        isPlaying = !isPlaying
+                    },
+                    onRestart = {
+                        playbackPosition = 0f
+                        playbackIndex = 0
+                        isPlaying = false
+                    }
+                )
+            }
+            AppBottomNavigation(selectedPage = selectedPage, onSelect = { selectedPage = it })
         }
         if (drawerOpen) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable { drawerOpen = false })
@@ -1095,6 +1170,134 @@ private fun Telemetry1App() {
 
             }
         }
+        }
+    }
+}
+
+@Composable
+private fun SharedPlaybackBar(
+    points: List<TelemetryPoint>,
+    position: Float,
+    playing: Boolean,
+    onPositionChange: (Float) -> Unit,
+    onPlayPause: () -> Unit,
+    onRestart: () -> Unit
+) {
+    if (points.isEmpty()) return
+    val bounded = position.coerceIn(0f, points.lastIndex.toFloat())
+    val elapsed = points[bounded.roundToInt().coerceIn(0, points.lastIndex)].date
+        .toEpochMilli() - points.first().date.toEpochMilli()
+    val total = (points.last().date.toEpochMilli() - points.first().date.toEpochMilli()).coerceAtLeast(1L)
+    Surface(color = Color(0xFF10151D), tonalElevation = 5.dp) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
+            Slider(
+                value = bounded,
+                onValueChange = onPositionChange,
+                valueRange = 0f..points.lastIndex.toFloat(),
+                modifier = Modifier.fillMaxWidth().height(24.dp)
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(String.format(Locale.US, "%.1fs", elapsed / 1000.0), color = TextMuted, fontSize = 9.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("↺", color = TextPrimary, fontSize = 17.sp, modifier = Modifier.clickable(onClick = onRestart).padding(horizontal = 5.dp))
+                    Text(if (playing) "Ⅱ" else "▶", color = RacingRed, fontSize = 18.sp, fontWeight = FontWeight.Black, modifier = Modifier.clickable(onClick = onPlayPause).padding(horizontal = 5.dp))
+                }
+                Text(String.format(Locale.US, "%.1fs", total / 1000.0), color = TextMuted, fontSize = 9.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppBottomNavigation(
+    selectedPage: AppPage,
+    onSelect: (AppPage) -> Unit
+) {
+    Surface(color = Color(0xFF0E131B), shadowElevation = 12.dp) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AppPage.entries.forEach { page ->
+                FilterChip(
+                    selected = selectedPage == page,
+                    onClick = { onSelect(page) },
+                    modifier = Modifier.weight(1f),
+                    label = {
+                        Text(
+                            when (page) {
+                                AppPage.GRAPHS -> "GRAPH"
+                                AppPage.TRACK -> "TRACK"
+                                AppPage.TIMING -> "TIMING"
+                                AppPage.RACE_CONTROL -> "RACE"
+                            },
+                            fontSize = 8.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RaceControlPage(
+    events: List<RaceControlEvent>,
+    radioEvents: List<TeamRadioEvent>,
+    selectedDriver: F1Driver?
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionHeading("RACE CONTROL", "Flags, messages and session-wide events")
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("RACE CONTROL MESSAGES", color = RacingRed, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                if (events.isEmpty()) {
+                    Text("No race-control messages are available for this session.", color = TextMuted, fontSize = 11.sp)
+                } else {
+                    events.sortedBy { it.date }.forEach { event ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "${event.date.toString().replace('T', ' ').take(19)}  ·  ${event.flag.orEmpty()}",
+                                color = Color(0xFFFFD166),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(event.message.orEmpty(), color = TextPrimary, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+        Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("TEAM RADIO", color = RacingRed, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    "Radio for the selected driver plays automatically when playback crosses its recorded timestamp.",
+                    color = TextMuted,
+                    fontSize = 9.sp
+                )
+                val visibleRadio = radioEvents.sortedBy { it.date }
+                if (visibleRadio.isEmpty()) {
+                    Text("No radio recordings are listed for this session.", color = TextMuted, fontSize = 11.sp)
+                } else {
+                    visibleRadio.forEach { radio ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("#${radio.driverNumber}", color = if (radio.driverNumber == selectedDriver?.number) Color(0xFF70DDBE) else TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(radio.date.toString().replace('T', ' ').take(19), color = TextMuted, fontSize = 9.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1486,8 +1689,8 @@ private fun DriverComparisonChart(
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     listOf(first, second).forEach { entry ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(Modifier.size(7.dp).clip(RoundedCornerShape(4.dp)).background(teamDotColor(entry.driver.teamColour)))
-                            Text(entry.driver.acronym, color = teamDotColor(entry.driver.teamColour), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Box(Modifier.size(7.dp).clip(RoundedCornerShape(4.dp)).background(driverDotColor(entry.driver)))
+                            Text(entry.driver.acronym, color = driverDotColor(entry.driver), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1514,7 +1717,7 @@ private fun DriverComparisonChart(
                                 val y = size.height - ((pair.second - minValue) / valueSpan).toFloat().coerceIn(0f, 1f) * (size.height - 8.dp.toPx()) - 4.dp.toPx()
                                 if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                             }
-                            drawPath(path, teamDotColor(entry.driver.teamColour), style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
+                            drawPath(path, driverDotColor(entry.driver), style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
                         }
                     }
                     if (viewMode == GraphViewMode.PLAYBACK) {
@@ -1550,8 +1753,8 @@ private fun AllDriverPositionChart(
                 ) {
                     dated.forEach { (entry, _) ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(teamDotColor(entry.driver.teamColour)))
-                            Text(entry.driver.acronym, color = teamDotColor(entry.driver.teamColour), fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(driverDotColor(entry.driver)))
+                            Text(entry.driver.acronym, color = driverDotColor(entry.driver), fontSize = 8.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1584,7 +1787,7 @@ private fun AllDriverPositionChart(
                                 }
                                 previousY = y
                             }
-                            drawPath(path, teamDotColor(entry.driver.teamColour), style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round))
+                            drawPath(path, driverDotColor(entry.driver), style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round))
                         }
                     }
                     if (viewMode == GraphViewMode.PLAYBACK && playheadTimeMillis != null) {
@@ -1698,7 +1901,8 @@ private fun CircuitMapPanel(
     showSessionModes: Boolean
 ) {
     val valid = remember(points, info) {
-        points.filter { it.x != null && it.y != null }
+        val located = points.filter { it.x != null && it.y != null }
+        if (located.all { it.relativeDistance != null }) located.sortedBy { it.relativeDistance } else located
     }
     if (info == null || valid.size < 2) return
     val xs = remember(valid, info) { valid.mapNotNull { it.x } + info.corners.map { it.x } }
@@ -1817,14 +2021,14 @@ private fun CircuitMapPanel(
                                 },
                                 label = { Text(entry.driver.acronym, fontSize = 8.sp) },
                                 colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = teamDotColor(entry.driver.teamColour).copy(alpha = 0.24f),
-                                    selectedLabelColor = teamDotColor(entry.driver.teamColour),
+                                    selectedContainerColor = driverDotColor(entry.driver).copy(alpha = 0.24f),
+                                    selectedLabelColor = driverDotColor(entry.driver),
                                     labelColor = TextMuted
                                 )
                             )
                             Text(
                                 if (entry.driver.number == followDriverNumber) "FOLLOWING" else "FOLLOW",
-                                color = if (entry.driver.number == followDriverNumber) teamDotColor(entry.driver.teamColour) else TextMuted,
+                                color = if (entry.driver.number == followDriverNumber) driverDotColor(entry.driver) else TextMuted,
                                 fontSize = 7.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.clickable { onFollowDriverChange(entry.driver.number) }.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -1849,6 +2053,9 @@ private fun CircuitMapPanel(
                     val y = py(point.y!!)
                     if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
+                // The circuit is a closed loop; joining the final sample back to
+                // the first prevents a visible break at the start/finish straight.
+                path.close()
                 drawPath(path, Color(0xFF657386), style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round))
 
                 if (!followCloseUp) {
@@ -1860,7 +2067,7 @@ private fun CircuitMapPanel(
                 if (showGrid || showSessionModes) {
                     gridDots.forEach { dot ->
                         val center = androidx.compose.ui.geometry.Offset(px(dot.x), py(dot.y))
-                        drawCircle(teamDotColor(dot.driver.teamColour), 4.2.dp.toPx(), center)
+                        drawCircle(driverDotColor(dot.driver), 4.2.dp.toPx(), center)
                         drawCircle(tCamDotColor(dot.driver.tCamColour), 1.9.dp.toPx(), center)
                     }
                 }
@@ -1870,12 +2077,12 @@ private fun CircuitMapPanel(
                     val center = androidx.compose.ui.geometry.Offset(px(currentX), py(currentY))
                     val radius = 5.6.dp.toPx()
                     drawCircle(
-                        teamDotColor(followedDriver?.teamColour ?: "E53935").copy(alpha = pulseAlpha),
+                        followedDriver?.let(::driverDotColor) ?: teamDotColor("E53935").copy(alpha = pulseAlpha),
                         radius * pulseScale,
                         center,
                         style = Stroke(width = 1.5.dp.toPx())
                     )
-                    drawCircle(teamDotColor(followedDriver?.teamColour ?: "E53935"), radius, center)
+                    drawCircle(followedDriver?.let(::driverDotColor) ?: teamDotColor("E53935"), radius, center)
                     drawCircle(tCamDotColor(followedDriver?.tCamColour ?: "FFFFFF"), 2.5.dp.toPx(), center)
                 }
             }
