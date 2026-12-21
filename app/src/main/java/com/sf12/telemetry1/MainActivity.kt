@@ -1292,15 +1292,17 @@ private fun WheelDisplayCell(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text(
-            label,
-            color = labelColor,
-            fontSize = 4.sp,
-            lineHeight = 4.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            softWrap = false
-        )
+        if (label.isNotBlank()) {
+            Text(
+                label,
+                color = labelColor,
+                fontSize = 7.sp,
+                lineHeight = 7.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
         Text(
             value,
             color = valueColor,
@@ -1383,7 +1385,7 @@ private fun RedBullSteeringWheelPanel(
     val context = LocalContext.current
     val wheelImage = remember(context) {
         runCatching {
-            context.assets.open("rb21_wheel.jpg").use { stream ->
+            context.assets.open("rb21_wheel.webp").use { stream ->
                 BitmapFactory.decodeStream(stream)?.asImageBitmap()
             }
         }.getOrNull()
@@ -1401,8 +1403,8 @@ private fun RedBullSteeringWheelPanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val imageAspect = 1195f / 842f
-                val imageScale = 0.78f
+                val imageAspect = 768f / 665f
+                val imageScale = 0.94f
                 // Reserve one constant diagonal-sized viewport. The rotated image and
                 // its LCD overlay move inside it; telemetry rows never trigger reflow.
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -1437,11 +1439,11 @@ private fun RedBullSteeringWheelPanel(
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 Column(
                                     modifier = Modifier.offset(
-                                        x = maxWidth * 0.333f,
-                                        y = maxHeight * 0.135f
+                                        x = maxWidth * 0.116f,
+                                        y = maxHeight * 0.310f
                                     )
-                                        .width(maxWidth * 0.335f)
-                                        .height(maxHeight * 0.278f)
+                                        .width(maxWidth * 0.768f)
+                                        .height(maxHeight * 0.490f)
                                         .clip(RoundedCornerShape(1.5.dp))
                                         .background(Color(0xF20A0E14))
                                         .border(0.8.dp, Color(0xFFCFD5DC))
@@ -1451,14 +1453,14 @@ private fun RedBullSteeringWheelPanel(
                                             "S1",
                                             wheelSectorTime(lap?.sector1),
                                             Modifier.weight(1f),
-                                            valueSize = 6,
+                                            valueSize = 10,
                                             valueColor = Color(0xFFDAE7F4)
                                         )
                                         WheelDisplayCell(
                                             "RPM",
-                                            compactNumber(rpm),
+                                            rpm.toString(),
                                             Modifier.weight(1f),
-                                            valueSize = 8,
+                                            valueSize = 12,
                                             valueColor = Color(0xFFFFD08A)
                                         )
                                         WheelDisplayCell(
@@ -1476,7 +1478,7 @@ private fun RedBullSteeringWheelPanel(
                                                 "SPEED",
                                                 speed.roundToInt().toString(),
                                                 Modifier.weight(1f),
-                                                valueSize = 9,
+                                                valueSize = 13,
                                                 valueColor = Color(0xFF8FC7FF)
                                             )
                                             WheelDisplayCell(
@@ -1488,15 +1490,15 @@ private fun RedBullSteeringWheelPanel(
                                         }
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                             WheelDisplayCell(
-                                                "TYRE FL",
-                                                "--.-°C",
+                                                "",
+                                                "--.-°",
                                                 Modifier.weight(1f),
                                                 valueSize = 6,
                                                 valueColor = Color(0xFFFFD08A)
                                             )
                                             WheelDisplayCell(
-                                                "TYRE RL",
-                                                "--.-°C",
+                                                "",
+                                                "--.-°",
                                                 Modifier.weight(1f),
                                                 valueSize = 6,
                                                 valueColor = Color(0xFFFFD08A)
@@ -1506,20 +1508,20 @@ private fun RedBullSteeringWheelPanel(
                                             "GEAR",
                                             if (gear > 0) gear.toString() else "N",
                                             Modifier.weight(1f).fillMaxHeight(),
-                                            valueSize = 18,
+                                            valueSize = 28,
                                             valueColor = Color.White
                                         )
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                             WheelDisplayCell(
-                                                "TYRE FR",
-                                                "--.-°C",
+                                                "",
+                                                "--.-°",
                                                 Modifier.weight(1f),
                                                 valueSize = 6,
                                                 valueColor = Color(0xFFFFD08A)
                                             )
                                             WheelDisplayCell(
-                                                "TYRE RR",
-                                                "--.-°C",
+                                                "",
+                                                "--.-°",
                                                 Modifier.weight(1f),
                                                 valueSize = 6,
                                                 valueColor = Color(0xFFFFD08A)
@@ -1530,7 +1532,7 @@ private fun RedBullSteeringWheelPanel(
                                                 "BRAKE BIAS",
                                                 "--.-%",
                                                 Modifier.weight(1f),
-                                                valueSize = 7
+                                                valueSize = 10
                                             )
                                             WheelDisplayCell(
                                                 "FUEL",
@@ -2720,8 +2722,8 @@ private fun RaceFlagBadge(flag: String?, vscEnding: Boolean = false) {
                         Text(
                             "ENDING",
                             color = Color(0xFF302600),
-                            fontSize = 4.sp,
-                            lineHeight = 4.sp,
+                            fontSize = 7.sp,
+                            lineHeight = 7.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
