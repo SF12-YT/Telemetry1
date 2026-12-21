@@ -609,6 +609,7 @@ private fun Telemetry1App() {
         if (previousTime != null && currentTime.isAfter(previousTime)) {
             val nextRadio = teamRadioEvents
                 .asSequence()
+                .filter { it.driverNumber == selectedDriver?.number }
                 .filter { it.date.isAfter(previousTime) && !it.date.isAfter(currentTime) }
                 .lastOrNull()
             if (nextRadio != null) {
