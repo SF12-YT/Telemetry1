@@ -182,7 +182,7 @@ private data class MetricSeries(
     val maximum: Double
 )
 
-private enum class AppPage(val label: String) { GRAPHS("GRAPHS"), TRACK("TRACK"), TIMING("TIMING"), RACE_CONTROL("RACE CONTROL") }
+private enum class AppPage(val label: String) { GRAPHS("GRAPHS"), TRACK("TRACK"), TIMING("TIMING"), RACE_CONTROL("RACE CONTROL"), STEERING_WHEEL("STEERING WHEEL") }
 private enum class GraphViewMode { STILL, PLAYBACK }
 private enum class CircuitDotMode { COMPARISON, LIVE }
 private enum class SessionAnalysisGraph { DRIVER_COMPARISON, ALL_DRIVER_POSITIONS }
@@ -1107,6 +1107,9 @@ private fun Telemetry1App() {
                         }
                     }
                     AppPage.RACE_CONTROL -> Unit
+                    AppPage.STEERING_WHEEL -> item {
+                        RedBullSteeringWheelPanel(telemetry, playbackPosition, selectedDriver, selectedLap, selectedYear)
+                    }
                 }
             }
 
@@ -1264,6 +1267,159 @@ private fun SharedPlaybackBar(
     }
 }
 
+
+@Composable
+private fun RedBullSteeringWheelPanel(
+    points: List<TelemetryPoint>,
+    position: Float,
+    driver: F1Driver?,
+    lap: F1Lap?,
+    year: Int
+) {
+    if (points.isEmpty()) return
+    val bounded = position.coerceIn(0f, points.lastIndex.toFloat())
+    val lower = bounded.toInt()
+    val upper = (lower + 1).coerceAtMost(points.lastIndex)
+    val fraction = bounded - lower
+    val a = points[lower]
+    val b = points[upper]
+    val speed = a.speed + (b.speed - a.speed) * fraction
+    val throttle = (a.throttle + (b.throttle - a.throttle) * fraction).coerceIn(0.0, 100.0)
+    val rpm = (a.rpm + (b.rpm - a.rpm) * fraction).roundToInt()
+    val gear = if (fraction < 0.5f) a.gear else b.gear
+    val brakeOn = if (fraction < 0.5f) a.brake else b.brake
+    val drs = if (fraction < 0.5f) a.drs else b.drs
+    val steering = when {
+        a.steeringAngle != null && b.steeringAngle != null ->
+            (a.steeringAngle + (b.steeringAngle - a.steeringAngle) * fraction).toFloat()
+        fraction < 0.5f -> a.steeringAngle?.toFloat()
+        else -> b.steeringAngle?.toFloat()
+    }
+    val drsActive = drs in listOf(10, 12, 14)
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionHeading("STEERING WHEEL", "Red Bull · ${year} reference · ${driver?.acronym ?: "No driver"}")
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF10151D)),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(286.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            rotationZ = steering?.coerceIn(-45f, 45f) ?: 0f
+                        }
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        val sx = w / 360f
+                        val sy = h / 286f
+                        fun p(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(x * sx, y * sy)
+                        val body = Path().apply {
+                            moveTo(74f * sx, 58f * sy)
+                            lineTo(112f * sx, 25f * sy)
+                            lineTo(248f * sx, 25f * sy)
+                            lineTo(286f * sx, 58f * sy)
+                            lineTo(318f * sx, 92f * sy)
+                            lineTo(304f * sx, 236f * sy)
+                            lineTo(264f * sx, 266f * sy)
+                            lineTo(96f * sx, 266f * sy)
+                            lineTo(56f * sx, 236f * sy)
+                            lineTo(42f * sx, 92f * sy)
+                            close()
+                        }
+                        drawPath(body, Color(0xFF20242B))
+                        drawPath(body, Color(0xFF050608), style = Stroke(width = 3.dp.toPx()))
+                        drawRoundRect(Color(0xFF080A0D), p(8f, 88f), androidx.compose.ui.geometry.Size(74f * sx, 168f * sy), androidx.compose.ui.geometry.CornerRadius(24f * sx, 24f * sx))
+                        drawRoundRect(Color(0xFF080A0D), p(278f, 88f), androidx.compose.ui.geometry.Size(74f * sx, 168f * sy), androidx.compose.ui.geometry.CornerRadius(24f * sx, 24f * sx))
+                        drawRoundRect(Color(0xFF11151B), p(112f, 42f), androidx.compose.ui.geometry.Size(136f * sx, 104f * sy), androidx.compose.ui.geometry.CornerRadius(7f * sx, 7f * sx))
+                        drawRoundRect(Color(0xFF30343A), p(118f, 48f), androidx.compose.ui.geometry.Size(124f * sx, 92f * sy), androidx.compose.ui.geometry.CornerRadius(4f * sx, 4f * sx), style = Stroke(width = 2.dp.toPx()))
+                        for (i in 0 until 13) {
+                            val colour = when { i < 4 -> Color(0xFF39D98A); i < 9 -> Color(0xFFFFD84D); else -> Color(0xFFFF4D55) }
+                            drawCircle(colour, 3.1.dp.toPx(), p(116f + i * 10.7f, 32f))
+                        }
+                        val buttons = listOf(
+                            Triple(78f, 88f, Color(0xFF22C55E)), Triple(100f, 128f, Color(0xFFE34B42)),
+                            Triple(104f, 184f, Color(0xFF3157A8)), Triple(256f, 88f, Color(0xFFE34B42)),
+                            Triple(260f, 128f, Color(0xFFE6B83F)), Triple(256f, 184f, Color(0xFF3157A8)),
+                            Triple(142f, 220f, Color(0xFFB9A36A)), Triple(218f, 220f, Color(0xFFB9A36A)),
+                            Triple(180f, 178f, Color(0xFFB64C4C))
+                        )
+                        buttons.forEach { (x, y, colour) ->
+                            drawCircle(Color(0xFF08090B), 14.dp.toPx(), p(x, y))
+                            drawCircle(colour, 10.dp.toPx(), p(x, y))
+                            drawCircle(Color.White.copy(alpha = 0.18f), 3.dp.toPx(), p(x - 3f, y - 3f))
+                        }
+                        listOf(Triple(132f, 188f, 22f), Triple(228f, 188f, 22f)).forEach { (x, y, radius) ->
+                            drawCircle(Color(0xFF090A0D), radius * sx, p(x, y), style = Stroke(width = 5.dp.toPx()))
+                            drawCircle(Color(0xFF59616B), 4.dp.toPx(), p(x, y))
+                        }
+                        drawRoundRect(Color(0xFF090A0D), p(18f, 110f), androidx.compose.ui.geometry.Size(18f * sx, 112f * sy), androidx.compose.ui.geometry.CornerRadius(8f * sx, 8f * sx))
+                        drawRoundRect(Color(0xFF090A0D), p(324f, 110f), androidx.compose.ui.geometry.Size(18f * sx, 112f * sy), androidx.compose.ui.geometry.CornerRadius(8f * sx, 8f * sx))
+                        drawRoundRect(Color(0xFF4A515A), p(24f, 126f), androidx.compose.ui.geometry.Size(6f * sx, 76f * sy), androidx.compose.ui.geometry.CornerRadius(3f * sx, 3f * sx))
+                        drawRoundRect(Color(0xFF4A515A), p(330f, 126f), androidx.compose.ui.geometry.Size(6f * sx, 76f * sy), androidx.compose.ui.geometry.CornerRadius(3f * sx, 3f * sx))
+                    }
+                    Column(
+                        modifier = Modifier.offset(y = (-34).dp).width(148.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text("${speed.roundToInt()}", color = Color(0xFFFF5A60), fontSize = 25.sp, fontWeight = FontWeight.Black)
+                        Text("KM/H", color = Color(0xFFB8C1CC), fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(if (gear > 0) "$gear" else "N", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black)
+                                Text("GEAR", color = TextMuted, fontSize = 7.sp)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(compactNumber(rpm), color = Color(0xFF80B9FF), fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("RPM", color = TextMuted, fontSize = 7.sp)
+                            }
+                        }
+                        Text(if (drsActive) "DRS OPEN" else "DRS CLOSED", color = if (drsActive) Color(0xFF54E69A) else TextMuted, fontSize = 7.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("THROTTLE", color = Color(0xFF70DDBE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text("${throttle.roundToInt()}%", color = Color(0xFF70DDBE), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+                Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(5.dp)).background(PanelRaised)) {
+                    Box(Modifier.fillMaxWidth((throttle / 100.0).toFloat()).height(7.dp).background(Color(0xFF42C98F)))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("BRAKE", color = Color(0xFFFF5961), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text(if (brakeOn) "ON" else "OFF", color = if (brakeOn) Color(0xFFFF5961) else TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("STEERING INPUT", color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        steering?.let { String.format(Locale.US, "%.1f°", it) } ?: "NOT IN SOURCE DATA",
+                        color = if (steering != null) Color(0xFF78B4FF) else Color(0xFFFFC46B),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    if (steering != null) "Wheel rotation follows the archived steering channel."
+                    else "This session's archive has no steering-angle channel. The wheel remains centred; no steering angle is inferred.",
+                    color = TextMuted,
+                    fontSize = 8.sp
+                )
+            }
+        }
+        Text("RED BULL WHEEL PRESET · USED FOR ALL SEASONS", color = Color(0xFF8DADE0), fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+        Text("Scalable in-app recreation of the uploaded RB21 reference. Live values come from the selected driver's lap telemetry.", color = TextMuted, fontSize = 8.sp)
+    }
+}
+
 @Composable
 private fun AppBottomNavigation(
     selectedPage: AppPage,
@@ -1287,6 +1443,7 @@ private fun AppBottomNavigation(
                                 AppPage.TRACK -> "TRACK"
                                 AppPage.TIMING -> "TIMING"
                                 AppPage.RACE_CONTROL -> "RACE"
+                                AppPage.STEERING_WHEEL -> "WHEEL"
                             },
                             fontSize = 8.sp,
                             maxLines = 1,
