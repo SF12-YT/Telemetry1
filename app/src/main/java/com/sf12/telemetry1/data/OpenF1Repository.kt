@@ -449,11 +449,26 @@ class TelemetryRepository {
     internal fun parseRaceControlSector(value: Int): Int? = value.takeIf { it > 0 }
 
     internal fun inferRaceControlFlag(flag: String, category: String, message: String): String? {
-        if (flag.isNotBlank()) return flag
+        val rawFlag = flag.uppercase().trim()
+        val categoryText = category.uppercase().replace(Regex("[^A-Z]"), "")
         val text = "$category $message".uppercase()
+        // OpenF1 can provide a generic YELLOW flag alongside SafetyCar metadata,
+        // or explicit SC/VSC values. Preserve the intervention type for the UI.
+        when {
+            "VIRTUAL SAFETY CAR" in text || Regex("\\bVSC\\b").containsMatchIn(text) ||
+                rawFlag in setOf("VSC", "VIRTUAL SAFETY CAR") -> return "VSC"
+            "SAFETY CAR" in text || rawFlag in setOf("SC", "SAFETY CAR") ||
+                (categoryText == "SAFETYCAR" && "DEPLOY" in text) -> return "SC"
+        }
+        if (rawFlag.isNotBlank()) {
+            return when (rawFlag) {
+                "CHEQUERED", "CHECKERED" -> "CHEQUERED"
+                "DOUBLE YELLOW" -> "DOUBLE YELLOW"
+                "BLACK AND WHITE" -> "BLACK AND WHITE"
+                else -> rawFlag
+            }
+        }
         return when {
-            "VIRTUAL SAFETY CAR" in text || Regex("\\bVSC\\b").containsMatchIn(text) -> "YELLOW"
-            "SAFETY CAR" in text -> "YELLOW"
             "CHEQUERED" in text || "CHECKERED" in text -> "CHEQUERED"
             "BLACK AND WHITE" in text -> "BLACK AND WHITE"
             "DOUBLE YELLOW" in text -> "DOUBLE YELLOW"
