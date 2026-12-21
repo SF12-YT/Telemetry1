@@ -55,21 +55,47 @@ def percentile(items: list[float], p: float) -> float | None:
 
 
 def channel_coverage(data: dict[str, Any], sample_count: int) -> dict[str, Any]:
+    """Report each channel independently; never hide unequal source lengths."""
     report: dict[str, Any] = {}
     for key in CHANNELS:
         raw = data.get(key)
         if not isinstance(raw, list):
-            report[key] = {"present": False, "raw_sample_count": 0,
-                           "non_null_count": 0, "coverage_pct": 0.0}
+            report[key] = {
+                "present": False, "raw_sample_count": 0, "non_null_count": 0,
+                "null_count": 0, "malformed_count": 0, "non_finite_count": 0,
+                "coverage_pct": 0.0,
+            }
             continue
         valid = [number(item) for item in raw]
+        null_count = sum(item is None for item in raw)
+        malformed_count = 0
+        non_finite_count = 0
+        for item, parsed in zip(raw, valid):
+            if parsed is not None:
+                continue
+            if item is None:
+                continue
+            if isinstance(item, bool):
+                malformed_count += 1
+                continue
+            try:
+                converted = float(item)
+            except (TypeError, ValueError):
+                malformed_count += 1
+            else:
+                if not math.isfinite(converted):
+                    non_finite_count += 1
+                else:
+                    malformed_count += 1
         count = sum(item is not None for item in valid)
-        denominator = len(raw) if raw else sample_count
         report[key] = {
             "present": True,
             "raw_sample_count": len(raw),
             "non_null_count": count,
-            "coverage_pct": round(100.0 * count / denominator, 2) if denominator else 0.0,
+            "null_count": null_count,
+            "malformed_count": malformed_count,
+            "non_finite_count": non_finite_count,
+            "coverage_pct": round(100.0 * count / len(raw), 2) if raw else 0.0,
             "min": min((x for x in valid if x is not None), default=None),
             "max": max((x for x in valid if x is not None), default=None),
         }
@@ -127,19 +153,34 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
     xs = values(data, "x")
     ys = values(data, "y")
     distances = values(data, "distance")
+    required = {"time": times, "x": xs, "y": ys, "distance": distances}
+    channel_lengths = {key: len(items) for key, items in required.items()}
+    length_mismatch = len(set(channel_lengths.values())) > 1
+    aligned_sample_count = min(channel_lengths.values(), default=0)
     sample_count = len(times)
     coverage = channel_coverage(data, sample_count)
 
+    # Build one index-aligned view. A malformed/missing field invalidates that
+    # row; a length mismatch is separately disqualifying and is never hidden.
+    rows: list[tuple[float, float, float, float] | None] = []
+    for i in range(aligned_sample_count):
+        row = (times[i], xs[i], ys[i], distances[i])
+        rows.append(row if all(value is not None for value in row) else None)  # type: ignore[arg-type]
+
+    valid_geometry_sample_count = sum(row is not None for row in rows)
     dts: list[float] = []
-    distance_regressions = 0
+    temporal_boundaries = {"non_positive_dt": 0, "gap_exceeds_threshold": 0}
+    data_boundaries = {"invalid_endpoint_sample": 0, "distance_regression": 0}
     duplicate_xy = 0
     valid_pairs = 0
     chord_sum = 0.0
     positive_distance_sum = 0.0
+    covered_intervals: list[tuple[float, float]] = []
     contiguous_segments: list[tuple[list[float], list[float], list[float]]] = []
     current_d: list[float] = []
     current_x: list[float] = []
     current_y: list[float] = []
+    distance_jumps: list[dict[str, float | str]] = []
 
     def finish_segment() -> None:
         nonlocal current_d, current_x, current_y
@@ -147,42 +188,68 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
             contiguous_segments.append((current_d, current_x, current_y))
         current_d, current_x, current_y = [], [], []
 
-    n = min(len(times), len(xs), len(ys), len(distances))
-    for i in range(n):
-        t, x, y, d = times[i], xs[i], ys[i], distances[i]
-        if None in (t, x, y, d):
+    previous: tuple[float, float, float, float] | None = None
+    for row in rows:
+        if row is None:
+            if previous is not None:
+                data_boundaries["invalid_endpoint_sample"] += 1
             finish_segment()
+            previous = None
             continue
-        assert t is not None and x is not None and y is not None and d is not None
-        if i > 0:
-            previous_time = times[i - 1]
-            previous_x = xs[i - 1]
-            previous_y = ys[i - 1]
-            previous_distance = distances[i - 1]
-            pair_ok = all(v is not None for v in (
-                previous_time, previous_x, previous_y, previous_distance
-            ))
-            if pair_ok:
-                dt = t - previous_time  # type: ignore[operator]
-                dd = d - previous_distance  # type: ignore[operator]
-                if dt > 0:
-                    dts.append(dt)
-                if dd < -0.5:
-                    distance_regressions += 1
-                pair_ok = 0 < dt <= max_gap_s and dd >= -0.5
-                if pair_ok:
-                    positive_distance_sum += max(0.0, dd)
-                    chord = math.hypot(x - previous_x, y - previous_y)  # type: ignore[operator]
-                    valid_pairs += 1
-                    if chord <= 1e-9:
-                        duplicate_xy += 1
-                    else:
-                        chord_sum += chord
-            if not pair_ok:
-                finish_segment()
-        current_d.append(d)
-        current_x.append(x)
-        current_y.append(y)
+        t, x, y, d = row
+        if previous is None:
+            current_d.append(d)
+            current_x.append(x)
+            current_y.append(y)
+            previous = row
+            continue
+
+        pt, px, py, pd = previous
+        dt = t - pt
+        dd = d - pd
+        if dt > 0:
+            dts.append(dt)
+        if dt <= 0:
+            temporal_boundaries["non_positive_dt"] += 1
+            finish_segment()
+        elif dt > max_gap_s:
+            temporal_boundaries["gap_exceeds_threshold"] += 1
+            finish_segment()
+
+        if dd < -0.5:
+            data_boundaries["distance_regression"] += 1
+            finish_segment()
+
+        pair_valid = dt > 0 and dt <= max_gap_s and dd >= -0.5
+        if pair_valid:
+            chord = math.hypot(x - px, y - py)
+            valid_pairs += 1
+            positive_distance_sum += max(0.0, dd)
+            if chord <= 1e-9:
+                duplicate_xy += 1
+            else:
+                chord_sum += chord
+            if dd > 0:
+                covered_intervals.append((pd, d))
+                distance_jumps.append({
+                    "dt_s": dt, "distance_delta_m": dd,
+                    "implied_distance_rate_mps": dd / dt,
+                    "speed_comparison_status": "unverified_units",
+                })
+
+        # Curvature runs require strictly increasing distance and a valid
+        # temporal pair. Never bridge gaps, regressions, or duplicate distance.
+        if pair_valid and dd > 0:
+            current_d.append(d)
+            current_x.append(x)
+            current_y.append(y)
+        else:
+            finish_segment()
+            current_d.append(d)
+            current_x.append(x)
+            current_y.append(y)
+        previous = row
+
     finish_segment()
 
     ratio = chord_sum / positive_distance_sum if positive_distance_sum > 0 else None
@@ -191,6 +258,15 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
     dt_p95 = percentile(dts, 0.95)
     dt_max = max(dts) if dts else None
 
+    # Merge overlapping/touching valid distance intervals to avoid double-counting.
+    merged: list[list[float]] = []
+    for start, end in sorted(covered_intervals):
+        if not merged or start > merged[-1][1]:
+            merged.append([start, end])
+        else:
+            merged[-1][1] = max(merged[-1][1], end)
+    interval_union_covered_m = sum(end - start for start, end in merged)
+
     coverage_ok = all(
         coverage[k]["present"] and coverage[k]["coverage_pct"] >= 95.0
         for k in ("time", "x", "y", "distance")
@@ -198,29 +274,64 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
     timing_ok = dt_max is not None and dt_max <= max_gap_s and (dt_p95 or 0) <= 0.30
     geometry_ok = (
         ratio is not None and 8.0 <= ratio <= 12.0
-        and distance_regressions == 0
+        and data_boundaries["distance_regression"] == 0
         and duplicate_pct <= 2.0
     )
-    quality_ok = coverage_ok and timing_ok and geometry_ok
+    quality_ok = coverage_ok and timing_ok and geometry_ok and not length_mismatch
 
     curvature: list[float] = []
     if quality_ok:
         for segment_d, segment_x, segment_y in contiguous_segments:
-            # Only analyse contiguous, monotonic distance segments. Convert
-            # archive XY tenths-of-a-metre to metres after the scale audit.
             raw = centred_curvature(segment_d, segment_x, segment_y, window_m / 2.0)
             curvature.extend(value * 10.0 for value in raw)
 
     acc_y = [x for x in values(data, "acc_y") if x is not None]
     curvature_abs = [abs(x) for x in curvature]
+    distance_span = (
+        max((row[3] for row in rows if row is not None), default=0.0)
+        - min((row[3] for row in rows if row is not None), default=0.0)
+    )
+    valid_samples_per_km = (
+        valid_geometry_sample_count * 1000.0 / distance_span
+        if distance_span > 0 else None
+    )
+
+    if length_mismatch:
+        coverage_class = "disqualified_channel_length_mismatch"
+    else:
+        # No expected circuit length is supplied by the existing CLI, so a
+        # complete-lap claim would be unsupported. Report evidence, not a guess.
+        coverage_class = "unknown_coverage"
+
     return {
         "sample_count": sample_count,
         "channel_coverage": coverage,
+        "channel_lengths": channel_lengths,
+        "length_mismatch_detected": length_mismatch,
+        "aligned_sample_count": aligned_sample_count,
+        "valid_geometry_sample_count": valid_geometry_sample_count,
         "sampling": {
             "median_dt_s": dt_median,
             "p95_dt_s": dt_p95,
             "max_dt_s": dt_max,
             "max_allowed_gap_s": max_gap_s,
+            "valid_geometry_samples_per_km": valid_samples_per_km,
+        },
+        "continuity": {
+            "temporal_boundaries": temporal_boundaries,
+            "data_boundaries": data_boundaries,
+            "boundary_count": sum(temporal_boundaries.values()) + sum(data_boundaries.values()),
+            "valid_distance_interval_union_m": interval_union_covered_m,
+            "distance_span_m": distance_span,
+            "leading_missing_range": None,
+            "internal_missing_ranges": [],
+            "trailing_missing_range": None,
+            "missing_ranges_status": "not_evaluable_without_expected_lap_length",
+        },
+        "distance_jump_diagnostics": {
+            "count": len(distance_jumps),
+            "speed_comparison_status": "unverified_units",
+            "samples": distance_jumps,
         },
         "geometry": {
             "xy_chord_sum_raw_units": chord_sum,
@@ -229,16 +340,28 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
             "tenths_of_metre_scale_supported": geometry_ok,
             "duplicate_xy_pairs": duplicate_xy,
             "duplicate_xy_pct": round(duplicate_pct, 3),
-            "distance_regressions": distance_regressions,
+            "distance_regressions": data_boundaries["distance_regression"],
             "contiguous_segments": len(contiguous_segments),
+        },
+        "coverage": {
+            "classification": coverage_class,
+            "underlying_coverage_class": "unknown_coverage",
+            "expected_lap_length_m": None,
+            "full_lap_verified": False,
+            "reason": (
+                "required channel arrays have unequal lengths"
+                if length_mismatch else
+                "expected lap length is not supplied; full-lap coverage cannot be verified"
+            ),
         },
         "quality": {
             "curvature_allowed": quality_ok,
             "coverage_ok": coverage_ok,
             "timing_ok": timing_ok,
             "geometry_ok": geometry_ok,
-            "reason": "all gates passed" if quality_ok else
-                      "one or more coverage, timing, or geometry gates failed",
+            "length_mismatch_disqualified": length_mismatch,
+            "reason": "all diagnostic gates passed" if quality_ok else
+                      "one or more coverage, timing, geometry, or alignment gates failed",
         },
         "curvature_diagnostic_only": {
             "window_length_m": window_m,
@@ -259,6 +382,8 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
             "unit_or_physical_meaning_inferred": False,
         },
         "production_steering_changed": False,
+        "steering_estimation_enabled": False,
+        "steering_calibration_enabled": False,
     }
 
 
