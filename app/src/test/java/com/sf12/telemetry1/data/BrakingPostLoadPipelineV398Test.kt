@@ -5,7 +5,14 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class BrakingPostLoadPipelineV398Test {
     @Test
@@ -150,6 +157,64 @@ class BrakingPostLoadPipelineV398Test {
         })
         assertEquals(0 to 1, pipeline.cacheSizes())
         assertTrue(first.segments.all { it.status == SegmentStatusV398.SUCCESS })
+    }
+
+    @Test
+    fun clearDuringCalibrationComputePreventsStalePublicationAndRetries() = runBlocking {
+        val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger(0)
+        val scope = CalibrationScopeKeyV398("4", "session-clear", "SESSION_ALL", "")
+
+        val pending = async(Dispatchers.Default) {
+            pipeline.resolveCalibration(scope, listOf(points(180.0))) {
+                if (calls.incrementAndGet() == 1) {
+                    entered.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                }
+                BrakeCalibration.fallback()
+            }
+        }
+        check(entered.await(5, TimeUnit.SECONDS))
+        pipeline.clear()
+        release.countDown()
+        val resolved = pending.await()
+
+        assertEquals(2, calls.get())
+        assertEquals(1, pipeline.cacheSizes().first)
+        assertEquals(1L, resolved.clearEpoch)
+        assertTrue(resolved.publicationToken > 0L)
+    }
+
+    @Test
+    fun cancellationWhileWaitingForCalibrationStripeDoesNotLeakLock() = runBlocking {
+        val pipeline = BrakingPostLoadPipelineV398(Telemetry1BrakingEstimator())
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val scope = CalibrationScopeKeyV398("4", "session-lock", "SESSION_ALL", "")
+        val holder = async(Dispatchers.Default) {
+            pipeline.resolveCalibration(scope, listOf(points(180.0))) {
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                BrakeCalibration.fallback()
+            }
+        }
+        check(entered.await(5, TimeUnit.SECONDS))
+        val waiter = async(start = CoroutineStart.UNDISPATCHED) {
+            pipeline.resolveCalibration(scope, listOf(points(180.0))) {
+                error("Cancelled waiter must not run the calibration callback")
+            }
+        }
+        waiter.cancelAndJoin()
+        release.countDown()
+        holder.await()
+
+        val recovered = pipeline.resolveCalibration(scope, listOf(points(180.0))) {
+            error("Completed holder should have populated the cache")
+        }
+        assertTrue(recovered.publicationToken > 0L)
+        assertEquals(1 to 0, pipeline.cacheSizes())
     }
 
     private fun points(speed: Double): List<TelemetryPoint> = listOf(

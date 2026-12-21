@@ -25,6 +25,20 @@ class RaceControlFlagTest {
     )
 
     @Test
+    fun timezoneFreeArchiveLapStartIsParsedAsUtc() {
+        val repository = TelemetryRepository()
+
+        assertEquals(
+            Instant.parse("2025-05-18T13:41:30.037Z"),
+            repository.parseInstant("2025-05-18T13:41:30.037000000")
+        )
+        assertEquals(
+            Instant.parse("2025-05-18T13:41:30.037Z"),
+            repository.parseInstant("2025-05-18T13:41:30.037Z")
+        )
+    }
+
+    @Test
     fun telemetrySamplesUseLapRelativeTimeWithoutSubtractingSessionClock() {
         val lapStart = Instant.parse("2025-05-18T13:41:30.037Z")
 
@@ -44,12 +58,32 @@ class RaceControlFlagTest {
     }
 
     @Test
-    fun safetyCarAndVirtualSafetyCarMessagesAreNormalisedToYellow() {
+    fun safetyCarAndVirtualSafetyCarStatesRemainDistinct() {
         val repository = TelemetryRepository()
 
-        assertEquals("YELLOW", repository.inferRaceControlFlag("", "SafetyCar", "VIRTUAL SAFETY CAR DEPLOYED"))
-        assertEquals("YELLOW", repository.inferRaceControlFlag("", "SafetyCar", "SAFETY CAR DEPLOYED"))
+        assertEquals("VSC", repository.inferRaceControlFlag("", "SafetyCar", "VIRTUAL SAFETY CAR DEPLOYED"))
+        assertEquals("SC", repository.inferRaceControlFlag("", "SafetyCar", "SAFETY CAR DEPLOYED"))
+        assertEquals("VSC", repository.inferRaceControlFlag("YELLOW", "SafetyCar", "VIRTUAL SAFETY CAR DEPLOYED"))
+        assertEquals("SC", repository.inferRaceControlFlag("YELLOW", "SafetyCar", "SAFETY CAR DEPLOYED"))
+        assertEquals("VSC", repository.inferRaceControlFlag("VSC", "Flag", ""))
+        assertEquals("SC", repository.inferRaceControlFlag("SC", "Flag", ""))
         assertEquals("YELLOW", repository.inferRaceControlFlag("YELLOW", "Flag", "Sector 2"))
+    }
+
+    @Test
+    fun scAndVscAreSelectedAtTheirPlaybackTimesAndClearToGreen() {
+        val events = listOf(
+            event(5, "VSC", "Track"),
+            event(12, "CLEAR", "Track"),
+            event(20, "SC", "Track"),
+            event(30, "GREEN", "Track")
+        )
+
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(4), 4, 1))
+        assertEquals("VSC", activeRaceControlFlag(events, t0.plusSeconds(8), 4, 1)?.flag)
+        assertEquals("GREEN", activeRaceControlFlag(events, t0.plusSeconds(15), 4, 1, defaultGreen = true)?.flag)
+        assertEquals("SC", activeRaceControlFlag(events, t0.plusSeconds(25), 4, 1)?.flag)
+        assertEquals("GREEN", activeRaceControlFlag(events, t0.plusSeconds(35), 4, 1)?.flag)
     }
 
     @Test
@@ -138,4 +172,22 @@ class RaceControlFlagTest {
         assertEquals("YELLOW", activeRaceControlFlag(events, t0.plusSeconds(8), 4, 3)?.flag)
         assertNull(activeRaceControlFlag(events, t0.plusSeconds(12), 4, 1))
     }
+    @Test
+    fun blackAndWhiteDriverWarningExpiresAndDoesNotBecomeGlobalState() {
+        val events = listOf(event(5, "BLACK AND WHITE", "Driver", driver = 30))
+
+        assertEquals("BLACK AND WHITE", activeRaceControlFlag(events, t0.plusSeconds(8), 30, 1)?.flag)
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(8), 23, 1))
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(21), 30, 1))
+    }
+
+    @Test
+    fun trackScopedBlackAndWhiteWarningIsBrieflyGlobalThenExpires() {
+        val events = listOf(event(5, "BLACK AND WHITE", "Track"))
+
+        assertEquals("BLACK AND WHITE", activeRaceControlFlag(events, t0.plusSeconds(8), 30, 1)?.flag)
+        assertEquals("BLACK AND WHITE", activeRaceControlFlag(events, t0.plusSeconds(8), 23, 1)?.flag)
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(21), 30, 1))
+    }
+
 }

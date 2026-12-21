@@ -46,7 +46,9 @@ data class CachedCalibrationEntryV398(
     val provenanceDigest: String,
     val scope: CalibrationScopeKeyV398,
     val calibration: BrakeCalibration,
-    val auditedSampleIndices: Set<Int> = emptySet()
+    val auditedSampleIndices: Set<Int> = emptySet(),
+    val publicationToken: Long = 0L,
+    val clearEpoch: Long = 0L
 )
 
 enum class SegmentStatusV398 { SUCCESS, NUMERICAL_FAILURE }
@@ -102,6 +104,9 @@ class BrakingPostLoadPipelineV398(
     }
     private val calibrationEpochs = HashMap<String, Long>()
     private val publishedCalibrationProvenance = HashMap<String, String>()
+    private val publishedCalibrationTokens = HashMap<String, Long>()
+    private var clearEpoch = 0L
+    private var publicationTokenSequence = 0L
     private val calibrationStripes = Array(16) { Mutex() }
     private val lapStripes = Array(32) { Mutex() }
 
@@ -123,46 +128,64 @@ class BrakingPostLoadPipelineV398(
         val resolvedScope = scope.copy(coastInputsDigest = digest)
         val cacheKey = CalibrationCacheKey(resolvedScope, digest)
         val stripe = calibrationStripes[(cacheKey.hashCode() and Int.MAX_VALUE) % calibrationStripes.size]
-        val waitStart = System.nanoTime()
-        val contended = !stripe.tryLock()
-        if (contended) stripe.lock()
-        val acquired = System.nanoTime()
-        if (contended) {
-            calibrationContentionEvents.incrementAndGet()
-            calibrationWaitNanos.addAndGet((acquired - waitStart).coerceAtLeast(0L))
-        }
-        try {
-            currentCoroutineContext().ensureActive()
-            synchronized(cacheLock) {
-                calibrationCache[cacheKey]?.let {
-                    return it.copy(auditedSampleIndices = it.auditedSampleIndices.toSet())
-                }
-            }
 
-            val computeStart = System.nanoTime()
-            val calibration = calibrate()
-            calibrationComputeNanos.addAndGet((System.nanoTime() - computeStart).coerceAtLeast(0L))
-            validateCalibration(calibration)
-            val provenance = calibrationProvenanceDigestV398(resolvedScope, calibration, emptySet())
-            val entry = CachedCalibrationEntryV398(
-                calibrationId = resolvedScope.deterministicId(),
-                coastInputsDigest = digest,
-                provenanceDigest = provenance,
-                scope = resolvedScope,
-                calibration = calibration.copy(),
-                auditedSampleIndices = emptySet()
-            )
+        while (true) {
             currentCoroutineContext().ensureActive()
-            synchronized(cacheLock) {
-                // Publish the entry and its epoch/provenance as one atomic state change.
-                calibrationCache[cacheKey] = entry
-                val id = entry.calibrationId
-                calibrationEpochs[id] = (calibrationEpochs[id] ?: 0L) + 1L
-                publishedCalibrationProvenance[id] = entry.provenanceDigest
+            val attemptClearEpoch = synchronized(cacheLock) { clearEpoch }
+            val waitStart = System.nanoTime()
+            val contended = !stripe.tryLock()
+            if (contended) stripe.lock()
+            val acquired = System.nanoTime()
+            if (contended) {
+                calibrationContentionEvents.incrementAndGet()
+                calibrationWaitNanos.addAndGet((acquired - waitStart).coerceAtLeast(0L))
             }
-            return entry.copy(auditedSampleIndices = entry.auditedSampleIndices.toSet())
-        } finally {
-            stripe.unlock()
+            try {
+                currentCoroutineContext().ensureActive()
+                val cached = synchronized(cacheLock) {
+                    if (clearEpoch != attemptClearEpoch) null
+                    else calibrationCache[cacheKey]?.let {
+                        it.copy(auditedSampleIndices = it.auditedSampleIndices.toSet())
+                    }
+                }
+                if (cached != null) return cached
+                if (synchronized(cacheLock) { clearEpoch != attemptClearEpoch }) continue
+
+                val computeStart = System.nanoTime()
+                val calibration = calibrate()
+                calibrationComputeNanos.addAndGet((System.nanoTime() - computeStart).coerceAtLeast(0L))
+                validateCalibration(calibration)
+                val provenance = calibrationProvenanceDigestV398(resolvedScope, calibration, emptySet())
+                val candidate = CachedCalibrationEntryV398(
+                    calibrationId = resolvedScope.deterministicId(),
+                    coastInputsDigest = digest,
+                    provenanceDigest = provenance,
+                    scope = resolvedScope,
+                    calibration = calibration.copy(),
+                    auditedSampleIndices = emptySet(),
+                    clearEpoch = attemptClearEpoch
+                )
+                currentCoroutineContext().ensureActive()
+                val published = synchronized(cacheLock) {
+                    if (clearEpoch != attemptClearEpoch) null
+                    else {
+                        check(publicationTokenSequence < Long.MAX_VALUE) {
+                            "Calibration publication token exhausted"
+                        }
+                        val token = ++publicationTokenSequence
+                        val entry = candidate.copy(publicationToken = token)
+                        calibrationCache[cacheKey] = entry
+                        publishedCalibrationProvenance[entry.calibrationId] = entry.provenanceDigest
+                        publishedCalibrationTokens[entry.calibrationId] = token
+                        entry
+                    }
+                }
+                if (published != null) {
+                    return published.copy(auditedSampleIndices = published.auditedSampleIndices.toSet())
+                }
+            } finally {
+                stripe.unlock()
+            }
         }
     }
 
@@ -187,17 +210,31 @@ class BrakingPostLoadPipelineV398(
 
         val rawSnapshot = input.samples.toList()
         val id = calibration.calibrationId
-        // Capture a consistent epoch/provenance snapshot. An externally supplied
-        // calibration is registered only when no newer publication is known.
-        val (expectedEpoch, calibrationIsCurrent) = synchronized(cacheLock) {
-            val published = publishedCalibrationProvenance[id]
-            if (published == null) {
-                publishedCalibrationProvenance[id] = calibration.provenanceDigest
-                calibrationEpochs.putIfAbsent(id, 0L)
+        // Snapshot clear, publication and lap-invalidation generations atomically.
+        // Legacy caller-supplied entries may register once; pipeline entries must match
+        // the exact publication token that produced them.
+        val snapshot = synchronized(cacheLock) {
+            if (calibration.clearEpoch != clearEpoch) {
+                null
+            } else {
+                if (publishedCalibrationProvenance[id] == null && calibration.publicationToken == 0L) {
+                    check(publicationTokenSequence < Long.MAX_VALUE) {
+                        "Calibration publication token exhausted"
+                    }
+                    val token = ++publicationTokenSequence
+                    publishedCalibrationProvenance[id] = calibration.provenanceDigest
+                    publishedCalibrationTokens[id] = token
+                }
+                val currentToken = publishedCalibrationTokens[id]
+                val matchesPublication = publishedCalibrationProvenance[id] == calibration.provenanceDigest &&
+                    currentToken != null &&
+                    (calibration.publicationToken == 0L || calibration.publicationToken == currentToken)
+                // Preserve legacy externally supplied entries: a provenance conflict is
+                // computed uncached, while a stale pipeline-issued token is rejected.
+                if (calibration.publicationToken != 0L && !matchesPublication) null
+                else Triple(clearEpoch, calibrationEpochs[id] ?: 0L, currentToken ?: 0L)
             }
-            (calibrationEpochs[id] ?: 0L) to
-                (publishedCalibrationProvenance[id] == calibration.provenanceDigest)
-        }
+        } ?: throw IllegalStateException("Calibration is stale or was invalidated by a pipeline clear")
 
         val key = LapEstimateCacheKeyV398(
             driverId = input.driverId,
@@ -220,10 +257,10 @@ class BrakingPostLoadPipelineV398(
         try {
             currentCoroutineContext().ensureActive()
             synchronized(cacheLock) {
-                if (calibrationIsCurrent &&
+                if (clearEpoch == snapshot.first &&
                     publishedCalibrationProvenance[id] == calibration.provenanceDigest &&
-                    (calibrationEpochs[id] ?: 0L) == expectedEpoch
-                ) {
+                    publishedCalibrationTokens[id] == snapshot.third &&
+                    (calibrationEpochs[id] ?: 0L) == snapshot.second) {
                     lapCache[key]?.let {
                         return it.copy(samples = it.samples.toList(), segments = it.segments.toList())
                     }
@@ -262,14 +299,19 @@ class BrakingPostLoadPipelineV398(
 
             val entry = CachedLapBrakingEntryV398(key, estimated.toList(), metadata.toList())
             currentCoroutineContext().ensureActive()
-            synchronized(cacheLock) {
-                // Epoch comparison and insertion are atomic relative to calibration publication.
-                if (calibrationIsCurrent &&
-                    publishedCalibrationProvenance[id] == calibration.provenanceDigest &&
-                    (calibrationEpochs[id] ?: 0L) == expectedEpoch
-                ) {
-                    lapCache[key] = entry
-                }
+            val commitState = synchronized(cacheLock) {
+                val sameClear = clearEpoch == snapshot.first
+                val samePublication = publishedCalibrationProvenance[id] == calibration.provenanceDigest &&
+                    publishedCalibrationTokens[id] == snapshot.third
+                val sameInvalidation = (calibrationEpochs[id] ?: 0L) == snapshot.second
+                if (sameClear && samePublication && sameInvalidation) lapCache[key] = entry
+                Triple(sameClear, samePublication, sameInvalidation)
+            }
+            if (!commitState.first) {
+                throw IllegalStateException("Pipeline was cleared during lap estimation")
+            }
+            if (!commitState.second && calibration.publicationToken != 0L) {
+                throw IllegalStateException("Calibration publication changed during lap estimation")
             }
             return entry.copy(samples = entry.samples.toList(), segments = entry.segments.toList())
         } finally {
@@ -289,10 +331,13 @@ class BrakingPostLoadPipelineV398(
 
     fun clear() {
         synchronized(cacheLock) {
+            check(clearEpoch < Long.MAX_VALUE) { "Pipeline clear generation exhausted" }
+            clearEpoch++
             calibrationCache.clear()
             lapCache.clear()
             calibrationEpochs.clear()
             publishedCalibrationProvenance.clear()
+            publishedCalibrationTokens.clear()
         }
     }
 

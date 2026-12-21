@@ -16,7 +16,9 @@ import java.net.URLEncoder
 import java.text.Normalizer
 import java.nio.charset.StandardCharsets
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -46,6 +48,46 @@ data class RaceControlEvent(
     val message: String
 )
 
+data class TeamRadioEvent(
+    val date: Instant,
+    val driverNumber: Int,
+    val recordingUrl: String
+)
+
+data class TeamRadioLapMatch(
+    val event: TeamRadioEvent,
+    val lapNumber: Int,
+    val elapsedSeconds: Double
+)
+
+/**
+ * Maps absolute OpenF1 radio timestamps to the driver's archived lap timeline.
+ * A lap owns the interval from its start up to the next recorded lap start;
+ * the final lap uses its recorded duration as the interval boundary.
+ */
+internal fun mapTeamRadioEventsToLaps(
+    events: List<TeamRadioEvent>,
+    laps: List<F1Lap>
+): List<TeamRadioLapMatch> {
+    if (events.isEmpty() || laps.isEmpty()) return emptyList()
+    val orderedLaps = laps.sortedBy { it.dateStart }
+    return events.mapNotNull { event ->
+        val index = orderedLaps.indexOfLast { !it.dateStart.isAfter(event.date) }
+        if (index < 0) return@mapNotNull null
+        val lap = orderedLaps[index]
+        val startMillis = lap.dateStart.toEpochMilli()
+        val eventMillis = event.date.toEpochMilli()
+        val endMillis = orderedLaps.getOrNull(index + 1)?.dateStart?.toEpochMilli()
+            ?: startMillis + (lap.durationSeconds * 1000.0).toLong()
+        if (eventMillis >= endMillis || eventMillis < startMillis) return@mapNotNull null
+        TeamRadioLapMatch(
+            event = event,
+            lapNumber = lap.number,
+            elapsedSeconds = (eventMillis - startMillis) / 1000.0
+        )
+    }.sortedBy { it.event.date }
+}
+
 private data class OpenF1SessionMatch(
     val sessionKey: Int,
     val meetingName: String,
@@ -61,7 +103,8 @@ fun activeRaceControlFlag(
 ): RaceControlEvent? {
     data class ScopeKey(val scope: String, val sector: Int? = null, val driver: Int? = null)
     val states = LinkedHashMap<ScopeKey, RaceControlEvent>()
-    val blueNotifications = ArrayList<RaceControlEvent>()
+    // Blue flags and black-and-white warnings are notifications, not persistent flag states.
+    val transientNotifications = ArrayList<RaceControlEvent>()
     for (event in events.asSequence().filter { !it.date.isAfter(playbackTime) }.sortedBy { it.date }) {
         val scope = event.scope.trim().uppercase()
         val key = when (scope) {
@@ -70,8 +113,10 @@ fun activeRaceControlFlag(
             "DRIVER" -> ScopeKey("DRIVER", driver = event.driverNumber)
             else -> continue
         }
-        if (event.flag.equals("BLUE", ignoreCase = true)) {
-            if (scope == "DRIVER" && event.driverNumber != null) blueNotifications += event
+        if (event.flag.equals("BLUE", ignoreCase = true) ||
+            event.flag.equals("BLACK AND WHITE", ignoreCase = true)
+        ) {
+            transientNotifications += event
             continue
         }
         if (event.flag.equals("CLEAR", ignoreCase = true)) {
@@ -89,15 +134,21 @@ fun activeRaceControlFlag(
         }
     }
 
-    // Blue flags are driver-specific notifications, not indefinitely persistent states.
-    val blueForDriver = blueNotifications.lastOrNull {
-        it.driverNumber == driverNumber &&
-            java.time.Duration.between(it.date, playbackTime).seconds in 0..BLUE_FLAG_VISIBLE_SECONDS
+    // Driver-scoped notifications only apply to the named driver. A track-scoped
+    // black-and-white warning is briefly visible to everyone, never latched as state.
+    val transientForPlayback = transientNotifications.lastOrNull { event ->
+        val visible = java.time.Duration.between(event.date, playbackTime).seconds in 0..BLUE_FLAG_VISIBLE_SECONDS
+        visible && when (event.scope.uppercase()) {
+            "DRIVER" -> event.driverNumber == driverNumber
+            "TRACK" -> event.flag.equals("BLACK AND WHITE", ignoreCase = true)
+            else -> false
+        }
     }
 
     fun priority(flag: String): Int = when (flag.uppercase()) {
         "RED" -> 100
         "DOUBLE YELLOW" -> 90
+        "SC", "VSC" -> 85
         "YELLOW" -> 80
         "BLACK AND WHITE" -> 70
         "CHEQUERED", "CHECKERED" -> 110
@@ -120,9 +171,9 @@ fun activeRaceControlFlag(
             .thenBy { when (it.scope.uppercase()) { "DRIVER" -> 3; "SECTOR" -> 2; else -> 1 } }
             .thenBy { it.date }
     )
-    // A driver-specific blue notification takes precedence over green, but never over a caution.
+    // Notifications take precedence over green, but never over an active caution.
     if (highestPriority != null && priority(highestPriority.flag) > priority("GREEN")) return highestPriority
-    if (blueForDriver != null) return blueForDriver
+    if (transientForPlayback != null) return transientForPlayback
     if (highestPriority != null) return highestPriority
     return if (defaultGreen) RaceControlEvent(
         date = playbackTime,
@@ -446,14 +497,62 @@ class TelemetryRepository {
         }.sortedBy { it.date }
     }
 
+    suspend fun getTeamRadioEvents(meeting: Meeting, session: F1Session): List<TeamRadioEvent> {
+        if (session.year < 2023) return emptyList()
+
+        val expectedMeeting = normaliseMeetingName(meeting.name)
+        val meetingRows = JSONArray(fetchText("https://api.openf1.org/v1/meetings?year=${session.year}"))
+        val apiMeetingKey = (0 until meetingRows.length()).mapNotNull { index ->
+            val row = meetingRows.optJSONObject(index) ?: return@mapNotNull null
+            val name = normaliseMeetingName(row.optString("meeting_name", ""))
+            if (name.isBlank() || !(name == expectedMeeting || name.contains(expectedMeeting) || expectedMeeting.contains(name))) null
+            else row.optInt("meeting_key", -1).takeIf { it > 0 }
+        }.firstOrNull() ?: return emptyList()
+
+        val sessionName = URLEncoder.encode(session.name.trim(), StandardCharsets.UTF_8.name())
+        val sessionRows = JSONArray(fetchText("https://api.openf1.org/v1/sessions?meeting_key=$apiMeetingKey&session_name=$sessionName"))
+        val apiSessionKey = (0 until sessionRows.length()).mapNotNull { index ->
+            val row = sessionRows.optJSONObject(index) ?: return@mapNotNull null
+            if (!row.optString("session_name", "").equals(session.name.trim(), ignoreCase = true)) null
+            else row.optInt("session_key", -1).takeIf { it > 0 }
+        }.firstOrNull() ?: return emptyList()
+
+        val rows = JSONArray(fetchText("https://api.openf1.org/v1/team_radio?session_key=$apiSessionKey"))
+        return buildList {
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val date = row.text("date")?.let(::parseInstant) ?: continue
+                val driverNumber = row.optInt("driver_number", -1).takeIf { it > 0 } ?: continue
+                val recordingUrl = row.text("recording_url") ?: continue
+                if (!recordingUrl.startsWith("https://")) continue
+                add(TeamRadioEvent(date, driverNumber, recordingUrl))
+            }
+        }.sortedBy { it.date }
+    }
+
     internal fun parseRaceControlSector(value: Int): Int? = value.takeIf { it > 0 }
 
     internal fun inferRaceControlFlag(flag: String, category: String, message: String): String? {
-        if (flag.isNotBlank()) return flag
+        val rawFlag = flag.uppercase().trim()
+        val categoryText = category.uppercase().replace(Regex("[^A-Z]"), "")
         val text = "$category $message".uppercase()
+        // OpenF1 can provide a generic YELLOW flag alongside SafetyCar metadata,
+        // or explicit SC/VSC values. Preserve the intervention type for the UI.
+        when {
+            "VIRTUAL SAFETY CAR" in text || Regex("\\bVSC\\b").containsMatchIn(text) ||
+                rawFlag in setOf("VSC", "VIRTUAL SAFETY CAR") -> return "VSC"
+            "SAFETY CAR" in text || rawFlag in setOf("SC", "SAFETY CAR") ||
+                (categoryText == "SAFETYCAR" && "DEPLOY" in text) -> return "SC"
+        }
+        if (rawFlag.isNotBlank()) {
+            return when (rawFlag) {
+                "CHEQUERED", "CHECKERED" -> "CHEQUERED"
+                "DOUBLE YELLOW" -> "DOUBLE YELLOW"
+                "BLACK AND WHITE" -> "BLACK AND WHITE"
+                else -> rawFlag
+            }
+        }
         return when {
-            "VIRTUAL SAFETY CAR" in text || Regex("\\bVSC\\b").containsMatchIn(text) -> "YELLOW"
-            "SAFETY CAR" in text -> "YELLOW"
             "CHEQUERED" in text || "CHECKERED" in text -> "CHEQUERED"
             "BLACK AND WHITE" in text -> "BLACK AND WHITE"
             "DOUBLE YELLOW" in text -> "DOUBLE YELLOW"
@@ -670,10 +769,18 @@ class TelemetryRepository {
 
     private companion object { const val TEXT_CACHE_MAX_ENTRIES = 128 }
 
-    private fun parseInstant(value: String): Instant? = try {
+    internal fun parseInstant(value: String): Instant? = try {
         Instant.parse(value)
     } catch (_: Exception) {
-        try { OffsetDateTime.parse(value).toInstant() } catch (_: Exception) { null }
+        try {
+            OffsetDateTime.parse(value).toInstant()
+        } catch (_: Exception) {
+            // TracingInsights laptimes.json stores lSD as timezone-free ISO
+            // timestamps. These are UTC (they align with OpenF1 race-control
+            // dates), so interpret them as UTC rather than falling back to
+            // session-relative seconds near the Unix epoch.
+            try { LocalDateTime.parse(value).toInstant(ZoneOffset.UTC) } catch (_: Exception) { null }
+        }
     }
 
     private fun JSONObject.text(key: String): String? {
