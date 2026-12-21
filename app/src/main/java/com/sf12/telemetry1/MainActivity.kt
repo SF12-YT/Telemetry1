@@ -68,6 +68,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -140,8 +144,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         clearLegacyBlacktopCredentials()
         setContent {
-            MaterialTheme(colorScheme = TelemetryColors) {
-                Telemetry1App()
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = baseDensity.density * 0.94f,
+                    fontScale = baseDensity.fontScale * 0.94f
+                )
+            ) {
+                MaterialTheme(colorScheme = TelemetryColors) {
+                    Telemetry1App()
+                }
             }
         }
     }
@@ -1297,7 +1309,7 @@ private fun WheelDisplayCell(
             Text(
                 label,
                 color = labelColor,
-                fontSize = 2.5.sp,
+                fontSize = 3.2.sp,
                 lineHeight = 2.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -1406,11 +1418,11 @@ private fun RedBullSteeringWheelPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val imageAspect = 1914f / 842f
-                val imageScale = 1.0f
+                val imageScale = 0.90f
                 // Keep the viewport a fixed square-plus-margin at every steering angle.
                 // This reserves the full 90° rotated width once, without angle-driven reflow.
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val wheelViewportHeight = maxWidth + 24.dp
+                    val wheelViewportHeight = maxWidth * imageScale + 24.dp
                     Box(
                         modifier = Modifier.fillMaxWidth()
                             .height(wheelViewportHeight)
@@ -1429,7 +1441,8 @@ private fun RedBullSteeringWheelPanel(
                                     bitmap = wheelImage,
                                     contentDescription = "2022 Red Bull steering wheel",
                                     modifier = Modifier.fillMaxSize(),
-                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                    filterQuality = FilterQuality.High
                                 )
                             } else {
                                 Text(
@@ -1458,7 +1471,7 @@ private fun RedBullSteeringWheelPanel(
                                             "S1",
                                             wheelSectorTime(lap?.sector1),
                                             Modifier.weight(1f),
-                                            valueSize = 3.5f,
+                                            valueSize = 4.5f,
                                             valueColor = Color(0xFFDAE7F4)
                                         )
                                         WheelDisplayCell(
@@ -1513,7 +1526,7 @@ private fun RedBullSteeringWheelPanel(
                                             "GEAR",
                                             if (gear > 0) gear.toString() else "N",
                                             Modifier.weight(1f).fillMaxHeight(),
-                                            valueSize = 5.2f,
+                                            valueSize = 6.2f,
                                             valueColor = Color.White
                                         )
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
