@@ -172,4 +172,22 @@ class RaceControlFlagTest {
         assertEquals("YELLOW", activeRaceControlFlag(events, t0.plusSeconds(8), 4, 3)?.flag)
         assertNull(activeRaceControlFlag(events, t0.plusSeconds(12), 4, 1))
     }
+    @Test
+    fun blackAndWhiteDriverWarningExpiresAndDoesNotBecomeGlobalState() {
+        val events = listOf(event(5, "BLACK AND WHITE", "Driver", driver = 30))
+
+        assertEquals("BLACK AND WHITE", activeRaceControlFlag(events, t0.plusSeconds(8), 30, 1)?.flag)
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(8), 23, 1))
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(21), 30, 1))
+    }
+
+    @Test
+    fun trackScopedBlackAndWhiteWarningIsBrieflyGlobalThenExpires() {
+        val events = listOf(event(5, "BLACK AND WHITE", "Track"))
+
+        assertEquals("BLACK AND WHITE", activeRaceControlFlag(events, t0.plusSeconds(8), 30, 1)?.flag)
+        assertEquals("BLACK AND WHITE", activeRaceControlFlag(events, t0.plusSeconds(8), 23, 1)?.flag)
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(21), 30, 1))
+    }
+
 }
