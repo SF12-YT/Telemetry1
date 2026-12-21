@@ -226,10 +226,13 @@ class BrakingPostLoadPipelineV398(
                     publishedCalibrationTokens[id] = token
                 }
                 val currentToken = publishedCalibrationTokens[id]
-                val current = publishedCalibrationProvenance[id] == calibration.provenanceDigest &&
+                val matchesPublication = publishedCalibrationProvenance[id] == calibration.provenanceDigest &&
                     currentToken != null &&
                     (calibration.publicationToken == 0L || calibration.publicationToken == currentToken)
-                if (current) Triple(clearEpoch, calibrationEpochs[id] ?: 0L, currentToken!!) else null
+                // Preserve legacy externally supplied entries: a provenance conflict is
+                // computed uncached, while a stale pipeline-issued token is rejected.
+                if (calibration.publicationToken != 0L && !matchesPublication) null
+                else Triple(clearEpoch, calibrationEpochs[id] ?: 0L, currentToken ?: 0L)
             }
         } ?: throw IllegalStateException("Calibration is stale or was invalidated by a pipeline clear")
 
@@ -296,14 +299,19 @@ class BrakingPostLoadPipelineV398(
 
             val entry = CachedLapBrakingEntryV398(key, estimated.toList(), metadata.toList())
             currentCoroutineContext().ensureActive()
-            synchronized(cacheLock) {
-                // Epoch comparison and insertion are atomic relative to calibration publication.
-                if (clearEpoch == snapshot.first &&
-                    publishedCalibrationProvenance[id] == calibration.provenanceDigest &&
-                    publishedCalibrationTokens[id] == snapshot.third &&
-                    (calibrationEpochs[id] ?: 0L) == snapshot.second) {
-                    lapCache[key] = entry
-                }
+            val commitState = synchronized(cacheLock) {
+                val sameClear = clearEpoch == snapshot.first
+                val samePublication = publishedCalibrationProvenance[id] == calibration.provenanceDigest &&
+                    publishedCalibrationTokens[id] == snapshot.third
+                val sameInvalidation = (calibrationEpochs[id] ?: 0L) == snapshot.second
+                if (sameClear && samePublication && sameInvalidation) lapCache[key] = entry
+                Triple(sameClear, samePublication, sameInvalidation)
+            }
+            if (!commitState.first) {
+                throw IllegalStateException("Pipeline was cleared during lap estimation")
+            }
+            if (!commitState.second && calibration.publicationToken != 0L) {
+                throw IllegalStateException("Calibration publication changed during lap estimation")
             }
             return entry.copy(samples = entry.samples.toList(), segments = entry.segments.toList())
         } finally {
