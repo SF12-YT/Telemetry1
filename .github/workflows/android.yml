@@ -2,7 +2,7 @@ name: Android build
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "fix/v3.9.8-braking-concurrency-verified" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
