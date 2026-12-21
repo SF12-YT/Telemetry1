@@ -108,14 +108,15 @@ class RaceControlFlagTest {
     }
 
     @Test
-    fun sectorYellowOnlyAppliesToTheCurrentSectorAndClears() {
+    fun marshalSectorYellowIsNotComparedWithLapTimingSectorAndClears() {
         val events = listOf(
-            event(5, "YELLOW", "Sector", sector = 2),
-            event(10, "CLEAR", "Sector", sector = 2)
+            event(5, "YELLOW", "Sector", sector = 8),
+            event(10, "CLEAR", "Sector", sector = 8)
         )
 
-        assertEquals("YELLOW", activeRaceControlFlag(events, t0.plusSeconds(8), 4, 2)?.flag)
-        assertNull(activeRaceControlFlag(events, t0.plusSeconds(8), 4, 1))
-        assertNull(activeRaceControlFlag(events, t0.plusSeconds(12), 4, 2))
+        // OpenF1 marshal-sector IDs (e.g. 8) are unrelated to timing sectors (1..3).
+        assertEquals("YELLOW", activeRaceControlFlag(events, t0.plusSeconds(8), 4, 1)?.flag)
+        assertEquals("YELLOW", activeRaceControlFlag(events, t0.plusSeconds(8), 4, 3)?.flag)
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(12), 4, 1))
     }
 }
