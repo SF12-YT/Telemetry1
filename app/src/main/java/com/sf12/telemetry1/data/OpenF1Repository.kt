@@ -117,8 +117,10 @@ fun activeRaceControlFlag(
             .thenBy { when (it.scope.uppercase()) { "DRIVER" -> 3; "SECTOR" -> 2; else -> 1 } }
             .thenBy { it.date }
     )
-    if (highestPriority != null && priority(highestPriority.flag) > 0) return highestPriority
+    // A driver-specific blue notification takes precedence over green, but never over a caution.
+    if (highestPriority != null && priority(highestPriority.flag) > priority("GREEN")) return highestPriority
     if (blueForDriver != null) return blueForDriver
+    if (highestPriority != null) return highestPriority
     return if (defaultGreen) RaceControlEvent(
         date = playbackTime,
         flag = "GREEN",
