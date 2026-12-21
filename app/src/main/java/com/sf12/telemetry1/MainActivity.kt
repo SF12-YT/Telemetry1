@@ -1,6 +1,9 @@
 package com.sf12.telemetry1
 
 import android.os.Bundle
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.unit.IntOffset
@@ -41,6 +44,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -67,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
 import com.sf12.telemetry1.data.BrakeCalibration
 import com.sf12.telemetry1.data.BrakingPostLoadPipelineV398
 import com.sf12.telemetry1.data.CachedCalibrationEntryV398
@@ -86,6 +91,7 @@ import com.sf12.telemetry1.data.TelemetryPoint
 import com.sf12.telemetry1.data.RaceControlEvent
 import com.sf12.telemetry1.data.activeRaceControlFlag
 import java.security.KeyStore
+import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -215,6 +221,27 @@ private fun Telemetry1App() {
     var selectedLap by remember { mutableStateOf<F1Lap?>(null) }
     var telemetry by remember { mutableStateOf(emptyList<TelemetryPoint>()) }
     var raceControlEvents by remember { mutableStateOf(emptyList<RaceControlEvent>()) }
+    var teamRadioEvents by remember { mutableStateOf(emptyList<TeamRadioEvent>()) }
+    val context = LocalContext.current
+    val radioPlayer = remember { MediaPlayer() }
+    var radioPrepared by remember { mutableStateOf(false) }
+    var previousRadioPlaybackTime by remember { mutableStateOf<Instant?>(null) }
+    val radioPlaybackActive by rememberUpdatedState(isPlaying)
+    val radioPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+    DisposableEffect(radioPlayer) {
+        radioPlayer.setOnCompletionListener { player ->
+            radioPrepared = false
+            try { player.reset() } catch (_: Exception) { }
+        }
+        radioPlayer.setOnErrorListener { player, _, _ ->
+            radioPrepared = false
+            try { player.reset() } catch (_: Exception) { }
+            true
+        }
+        onDispose {
+            try { radioPlayer.release() } catch (_: Exception) { }
+        }
+    }
     var selectedMetrics by remember { mutableStateOf(setOf(TelemetryMetric.SPEED)) }
     var gridTelemetry by remember { mutableStateOf(emptyList<GridDriverTelemetry>()) }
     var gridLoading by remember { mutableStateOf(false) }
@@ -305,15 +332,21 @@ private fun Telemetry1App() {
 
     LaunchedEffect(selectedMeeting?.key, selectedSession?.key) {
         raceControlEvents = emptyList()
+        teamRadioEvents = emptyList()
         val meeting = selectedMeeting ?: return@LaunchedEffect
         val session = selectedSession ?: return@LaunchedEffect
         try {
-            raceControlEvents = repository.getRaceControlEvents(meeting, session)
+            coroutineScope {
+                val flagsRequest = async { repository.getRaceControlEvents(meeting, session) }
+                val radioRequest = async { repository.getTeamRadioEvents(meeting, session) }
+                raceControlEvents = flagsRequest.await()
+                teamRadioEvents = radioRequest.await()
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // Race-control data is supplementary; telemetry playback remains usable if unavailable.
-            raceControlEvents = emptyList()
+            // Both feeds are supplementary; telemetry playback remains usable if either is unavailable.
+            teamRadioEvents = emptyList()
         }
     }
 
@@ -548,6 +581,58 @@ private fun Telemetry1App() {
             playbackPosition = 0f
             playbackIndex = 0
             isPlaying = false
+        }
+    }
+
+    // Team radio follows the absolute session timestamps of the selected lap.
+    // A clip starts automatically when playback crosses its recorded timestamp.
+    LaunchedEffect(selectedSession?.key, selectedLap?.number, telemetry) {
+        previousRadioPlaybackTime = telemetry.firstOrNull()?.date
+        radioPrepared = false
+        try { radioPlayer.reset() } catch (_: Exception) { }
+    }
+
+    LaunchedEffect(isPlaying, playbackIndex, telemetry, teamRadioEvents, playbackSpeed) {
+        if (telemetry.isEmpty() || playbackIndex !in telemetry.indices) return@LaunchedEffect
+        val currentTime = telemetry[playbackIndex].date
+        val previousTime = previousRadioPlaybackTime
+        if (!isPlaying) {
+            previousRadioPlaybackTime = currentTime
+            if (radioPlayer.isPlaying) {
+                try { radioPlayer.pause() } catch (_: Exception) { }
+            }
+            return@LaunchedEffect
+        }
+
+        if (previousTime != null && currentTime.isAfter(previousTime)) {
+            val nextRadio = teamRadioEvents
+                .asSequence()
+                .filter { it.date.isAfter(previousTime) && !it.date.isAfter(currentTime) }
+                .lastOrNull()
+            if (nextRadio != null) {
+                radioPrepared = false
+                try {
+                    radioPlayer.reset()
+                    radioPlayer.setDataSource(context, Uri.parse(nextRadio.recordingUrl))
+                    radioPlayer.setOnPreparedListener { player ->
+                        radioPrepared = true
+                        try {
+                            player.playbackParams = PlaybackParams().setSpeed(radioPlaybackSpeed.coerceIn(0.5f, 4f))
+                            if (radioPlaybackActive) player.start()
+                        } catch (_: Exception) { }
+                    }
+                    radioPlayer.prepareAsync()
+                } catch (_: Exception) {
+                    radioPrepared = false
+                    try { radioPlayer.reset() } catch (_: Exception) { }
+                }
+            } else if (radioPrepared && !radioPlayer.isPlaying) {
+                try { radioPlayer.start() } catch (_: Exception) { }
+            }
+        }
+        previousRadioPlaybackTime = currentTime
+        if (radioPrepared && radioPlayer.isPlaying) {
+            try { radioPlayer.playbackParams = PlaybackParams().setSpeed(playbackSpeed.coerceIn(0.5f, 4f)) } catch (_: Exception) { }
         }
     }
 
