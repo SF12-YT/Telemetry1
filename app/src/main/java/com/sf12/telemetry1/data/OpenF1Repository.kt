@@ -48,6 +48,12 @@ data class RaceControlEvent(
     val message: String
 )
 
+data class TeamRadioEvent(
+    val date: Instant,
+    val driverNumber: Int,
+    val recordingUrl: String
+)
+
 private data class OpenF1SessionMatch(
     val sessionKey: Int,
     val meetingName: String,
@@ -453,6 +459,39 @@ class TelemetryRepository {
                         message = message
                     )
                 )
+            }
+        }.sortedBy { it.date }
+    }
+
+    suspend fun getTeamRadioEvents(meeting: Meeting, session: F1Session): List<TeamRadioEvent> {
+        if (session.year < 2023) return emptyList()
+
+        val expectedMeeting = normaliseMeetingName(meeting.name)
+        val meetingRows = JSONArray(fetchText("https://api.openf1.org/v1/meetings?year=\${session.year}"))
+        val apiMeetingKey = (0 until meetingRows.length()).mapNotNull { index ->
+            val row = meetingRows.optJSONObject(index) ?: return@mapNotNull null
+            val name = normaliseMeetingName(row.optString("meeting_name", ""))
+            if (name.isBlank() || !(name == expectedMeeting || name.contains(expectedMeeting) || expectedMeeting.contains(name))) null
+            else row.optInt("meeting_key", -1).takeIf { it > 0 }
+        }.firstOrNull() ?: return emptyList()
+
+        val sessionName = URLEncoder.encode(session.name.trim(), StandardCharsets.UTF_8.name())
+        val sessionRows = JSONArray(fetchText("https://api.openf1.org/v1/sessions?meeting_key=$apiMeetingKey&session_name=$sessionName"))
+        val apiSessionKey = (0 until sessionRows.length()).mapNotNull { index ->
+            val row = sessionRows.optJSONObject(index) ?: return@mapNotNull null
+            if (!row.optString("session_name", "").equals(session.name.trim(), ignoreCase = true)) null
+            else row.optInt("session_key", -1).takeIf { it > 0 }
+        }.firstOrNull() ?: return emptyList()
+
+        val rows = JSONArray(fetchText("https://api.openf1.org/v1/team_radio?session_key=$apiSessionKey"))
+        return buildList {
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val date = row.text("date")?.let(::parseInstant) ?: continue
+                val driverNumber = row.optInt("driver_number", -1).takeIf { it > 0 } ?: continue
+                val recordingUrl = row.text("recording_url") ?: continue
+                if (!recordingUrl.startsWith("https://")) continue
+                add(TeamRadioEvent(date, driverNumber, recordingUrl))
             }
         }.sortedBy { it.date }
     }
