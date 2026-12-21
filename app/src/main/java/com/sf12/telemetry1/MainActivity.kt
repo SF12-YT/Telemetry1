@@ -1281,14 +1281,14 @@ private fun WheelDisplayCell(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
-    valueSize: Int = 4,
+    valueSize: Float = 3.5f,
     valueColor: Color = Color(0xFFF1F3F5),
     labelColor: Color = Color(0xFFB9C2CC),
     boldValue: Boolean = true
 ) {
     Column(
         modifier = modifier.fillMaxSize()
-            .border(0.4.dp, Color(0xFFBEC7D2).copy(alpha = 0.72f))
+            .border(0.25.dp, Color(0xFFBEC7D2).copy(alpha = 0.58f))
             .padding(horizontal = 0.5.dp, vertical = 0.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -1297,8 +1297,8 @@ private fun WheelDisplayCell(
             Text(
                 label,
                 color = labelColor,
-                fontSize = 3.sp,
-                lineHeight = 3.sp,
+                fontSize = 2.6.sp,
+                lineHeight = 2.6.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 softWrap = false
@@ -1451,14 +1451,14 @@ private fun RedBullSteeringWheelPanel(
                                         .height(maxHeight * (228f / 842f))
                                         .clip(RoundedCornerShape(1.5.dp))
                                         .background(Color(0xF20A0E14))
-                                        .border(0.8.dp, Color(0xFFCFD5DC))
+                                        .border(0.45.dp, Color(0xFFCFD5DC))
                                 ) {
                                     Row(modifier = Modifier.weight(0.27f)) {
                                         WheelDisplayCell(
                                             "S1",
                                             wheelSectorTime(lap?.sector1),
                                             Modifier.weight(1f),
-                                            valueSize = 4,
+                                            valueSize = 3.5f,
                                             valueColor = Color(0xFFDAE7F4)
                                         )
                                         WheelDisplayCell(
@@ -1490,7 +1490,7 @@ private fun RedBullSteeringWheelPanel(
                                                 "LAP",
                                                 lap?.number?.toString() ?: "--",
                                                 Modifier.weight(1f),
-                                                valueSize = 4
+                                                valueSize = 3.5f
                                             )
                                         }
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -1513,7 +1513,7 @@ private fun RedBullSteeringWheelPanel(
                                             "GEAR",
                                             if (gear > 0) gear.toString() else "N",
                                             Modifier.weight(1f).fillMaxHeight(),
-                                            valueSize = 6,
+                                            valueSize = 5.2f,
                                             valueColor = Color.White
                                         )
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
