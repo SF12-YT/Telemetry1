@@ -220,6 +220,13 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
             data_boundaries["distance_regression"] += 1
             finish_segment()
 
+        if dt > 0 and dd > 0:
+            distance_jumps.append({
+                "dt_s": dt, "distance_delta_m": dd,
+                "implied_distance_rate_mps": dd / dt,
+                "speed_comparison_status": "unverified_units",
+            })
+
         pair_valid = dt > 0 and dt <= max_gap_s and dd >= -0.5
         if pair_valid:
             chord = math.hypot(x - px, y - py)
@@ -231,11 +238,6 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
                 chord_sum += chord
             if dd > 0:
                 covered_intervals.append((pd, d))
-                distance_jumps.append({
-                    "dt_s": dt, "distance_delta_m": dd,
-                    "implied_distance_rate_mps": dd / dt,
-                    "speed_comparison_status": "unverified_units",
-                })
 
         # Curvature runs require strictly increasing distance and a valid
         # temporal pair. Never bridge gaps, regressions, or duplicate distance.
@@ -271,10 +273,14 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
         coverage[k]["present"] and coverage[k]["coverage_pct"] >= 95.0
         for k in ("time", "x", "y", "distance")
     )
-    timing_ok = dt_max is not None and dt_max <= max_gap_s and (dt_p95 or 0) <= 0.30
+    timing_ok = (
+        dt_max is not None and dt_max <= max_gap_s and (dt_p95 or 0) <= 0.30
+        and sum(temporal_boundaries.values()) == 0
+    )
     geometry_ok = (
         ratio is not None and 8.0 <= ratio <= 12.0
         and data_boundaries["distance_regression"] == 0
+        and data_boundaries["invalid_endpoint_sample"] == 0
         and duplicate_pct <= 2.0
     )
     quality_ok = coverage_ok and timing_ok and geometry_ok and not length_mismatch
