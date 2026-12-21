@@ -63,7 +63,8 @@ fun activeRaceControlFlag(
 ): RaceControlEvent? {
     data class ScopeKey(val scope: String, val sector: Int? = null, val driver: Int? = null)
     val states = LinkedHashMap<ScopeKey, RaceControlEvent>()
-    val blueNotifications = ArrayList<RaceControlEvent>()
+    // Blue flags and black-and-white warnings are notifications, not persistent flag states.
+    val transientNotifications = ArrayList<RaceControlEvent>()
     for (event in events.asSequence().filter { !it.date.isAfter(playbackTime) }.sortedBy { it.date }) {
         val scope = event.scope.trim().uppercase()
         val key = when (scope) {
@@ -72,8 +73,10 @@ fun activeRaceControlFlag(
             "DRIVER" -> ScopeKey("DRIVER", driver = event.driverNumber)
             else -> continue
         }
-        if (event.flag.equals("BLUE", ignoreCase = true)) {
-            if (scope == "DRIVER" && event.driverNumber != null) blueNotifications += event
+        if (event.flag.equals("BLUE", ignoreCase = true) ||
+            event.flag.equals("BLACK AND WHITE", ignoreCase = true)
+        ) {
+            transientNotifications += event
             continue
         }
         if (event.flag.equals("CLEAR", ignoreCase = true)) {
@@ -91,10 +94,15 @@ fun activeRaceControlFlag(
         }
     }
 
-    // Blue flags are driver-specific notifications, not indefinitely persistent states.
-    val blueForDriver = blueNotifications.lastOrNull {
-        it.driverNumber == driverNumber &&
-            java.time.Duration.between(it.date, playbackTime).seconds in 0..BLUE_FLAG_VISIBLE_SECONDS
+    // Driver-scoped notifications only apply to the named driver. A track-scoped
+    // black-and-white warning is briefly visible to everyone, never latched as state.
+    val transientForPlayback = transientNotifications.lastOrNull { event ->
+        val visible = java.time.Duration.between(event.date, playbackTime).seconds in 0..BLUE_FLAG_VISIBLE_SECONDS
+        visible && when (event.scope.uppercase()) {
+            "DRIVER" -> event.driverNumber == driverNumber
+            "TRACK" -> event.flag.equals("BLACK AND WHITE", ignoreCase = true)
+            else -> false
+        }
     }
 
     fun priority(flag: String): Int = when (flag.uppercase()) {
@@ -123,9 +131,9 @@ fun activeRaceControlFlag(
             .thenBy { when (it.scope.uppercase()) { "DRIVER" -> 3; "SECTOR" -> 2; else -> 1 } }
             .thenBy { it.date }
     )
-    // A driver-specific blue notification takes precedence over green, but never over a caution.
+    // Notifications take precedence over green, but never over an active caution.
     if (highestPriority != null && priority(highestPriority.flag) > priority("GREEN")) return highestPriority
-    if (blueForDriver != null) return blueForDriver
+    if (transientForPlayback != null) return transientForPlayback
     if (highestPriority != null) return highestPriority
     return if (defaultGreen) RaceControlEvent(
         date = playbackTime,
