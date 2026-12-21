@@ -25,6 +25,27 @@ class RaceControlFlagTest {
     )
 
     @Test
+    fun safetyCarAndVirtualSafetyCarMessagesAreNormalisedToYellow() {
+        val repository = TelemetryRepository()
+
+        assertEquals("YELLOW", repository.inferRaceControlFlag("", "SafetyCar", "VIRTUAL SAFETY CAR DEPLOYED"))
+        assertEquals("YELLOW", repository.inferRaceControlFlag("", "SafetyCar", "SAFETY CAR DEPLOYED"))
+        assertEquals("YELLOW", repository.inferRaceControlFlag("YELLOW", "Flag", "Sector 2"))
+    }
+
+    @Test
+    fun blueNotificationCanOverrideGreenButNotYellow() {
+        val events = listOf(
+            event(5, "BLUE", "Driver", driver = 77),
+            event(6, "GREEN", "Track"),
+            event(10, "YELLOW", "Track")
+        )
+
+        assertEquals("BLUE", activeRaceControlFlag(events.take(2), t0.plusSeconds(8), 77, 1)?.flag)
+        assertEquals("YELLOW", activeRaceControlFlag(events, t0.plusSeconds(12), 77, 1)?.flag)
+    }
+
+    @Test
     fun activeRaceDefaultsToGreenUntilAnEventOverridesIt() {
         val events = listOf(event(5, "YELLOW", "Track"), event(12, "CLEAR", "Track"))
 
