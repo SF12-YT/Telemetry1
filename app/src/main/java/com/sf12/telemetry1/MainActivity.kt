@@ -640,6 +640,58 @@ private fun Telemetry1App() {
         }
     }
 
+    // The single-driver chart receives post-load braking estimates, but the
+    // comparison chart uses grid telemetry. Estimate the two compared drivers
+    // with their own full-session coastdown calibration before plotting.
+    LaunchedEffect(
+        selectedSession?.key,
+        selectedLap?.number,
+        followedGridEntry?.driver?.number,
+        comparisonGridEntry?.driver?.number,
+        isPracticeOrQualifying
+    ) {
+        val session = selectedSession
+        val lap = selectedLap
+        val pair = listOfNotNull(followedGridEntry, comparisonGridEntry)
+        if (!isPracticeOrQualifying || session == null || lap == null || pair.isEmpty()) {
+            return@LaunchedEffect
+        }
+        try {
+            val estimatedPair = coroutineScope {
+                pair.map { entry ->
+                    async {
+                        try {
+                            val driverLaps = repository.getLaps(session.key, entry.driver.number)
+                                .sortedBy { it.number }
+                            val sessionSamples = driverLaps.map { driverLap ->
+                                repository.getTelemetry(session.key, entry.driver.number, driverLap)
+                            }
+                            val calibration = withContext(Dispatchers.Default) {
+                                brakeEstimator.fitSessionCoastdownRts(sessionSamples)
+                            }
+                            val estimated = withContext(Dispatchers.Default) {
+                                brakeEstimator.estimateLapRts(entry.points, calibration)
+                            }
+                            entry.driver.number to entry.copy(points = estimated)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }.awaitAll().filterNotNull().associate { it }
+            }
+            currentCoroutineContext().ensureActive()
+            gridTelemetry = gridTelemetry.map { current ->
+                estimatedPair[current.driver.number] ?: current
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep raw comparison telemetry available if an estimate cannot be built.
+        }
+    }
+
     LaunchedEffect(telemetry) {
         if (telemetry.isEmpty()) {
             playbackOffsets = emptyList()
