@@ -338,7 +338,9 @@ private fun Telemetry1App() {
         try {
             coroutineScope {
                 val flagsRequest = async { repository.getRaceControlEvents(meeting, session) }
-                val radioRequest = async { repository.getTeamRadioEvents(meeting, session) }
+                val radioRequest = async {
+                    try { repository.getTeamRadioEvents(meeting, session) } catch (_: Exception) { emptyList() }
+                }
                 raceControlEvents = flagsRequest.await()
                 teamRadioEvents = radioRequest.await()
             }
