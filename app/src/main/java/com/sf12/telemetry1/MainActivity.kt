@@ -1441,12 +1441,14 @@ private fun RedBullSteeringWheelPanel(
 
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 Column(
+                                    // Match the actual pale LCD panel in rb21_wheel.b64:
+                                    // source image 1914x842, panel bounds x=766..1147, y=116..343.
                                     modifier = Modifier.offset(
-                                        x = maxWidth * 0.380f,
-                                        y = maxHeight * 0.126f
+                                        x = maxWidth * (766f / 1914f),
+                                        y = maxHeight * (116f / 842f)
                                     )
-                                        .width(maxWidth * 0.194f)
-                                        .height(maxHeight * 0.264f)
+                                        .width(maxWidth * (382f / 1914f))
+                                        .height(maxHeight * (228f / 842f))
                                         .clip(RoundedCornerShape(1.5.dp))
                                         .background(Color(0xF20A0E14))
                                         .border(0.8.dp, Color(0xFFCFD5DC))
