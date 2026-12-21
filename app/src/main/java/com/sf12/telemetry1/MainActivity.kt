@@ -1486,7 +1486,7 @@ private fun RedBullSteeringWheelPanel(
                                                 valueSize = 8
                                             )
                                         }
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                             WheelDisplayCell(
                                                 "TYRE FL",
                                                 "--.-°C",
@@ -1509,7 +1509,7 @@ private fun RedBullSteeringWheelPanel(
                                             valueSize = 18,
                                             valueColor = Color.White
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                             WheelDisplayCell(
                                                 "TYRE FR",
                                                 "--.-°C",
@@ -1525,7 +1525,7 @@ private fun RedBullSteeringWheelPanel(
                                                 valueColor = Color(0xFFFFD08A)
                                             )
                                         }
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                             WheelDisplayCell(
                                                 "BRAKE BIAS",
                                                 "--.-%",
