@@ -54,6 +54,40 @@ data class TeamRadioEvent(
     val recordingUrl: String
 )
 
+data class TeamRadioLapMatch(
+    val event: TeamRadioEvent,
+    val lapNumber: Int,
+    val elapsedSeconds: Double
+)
+
+/**
+ * Maps absolute OpenF1 radio timestamps to the driver's archived lap timeline.
+ * A lap owns the interval from its start up to the next recorded lap start;
+ * the final lap uses its recorded duration as the interval boundary.
+ */
+internal fun mapTeamRadioEventsToLaps(
+    events: List<TeamRadioEvent>,
+    laps: List<F1Lap>
+): List<TeamRadioLapMatch> {
+    if (events.isEmpty() || laps.isEmpty()) return emptyList()
+    val orderedLaps = laps.sortedBy { it.dateStart }
+    return events.mapNotNull { event ->
+        val index = orderedLaps.indexOfLast { !it.dateStart.isAfter(event.date) }
+        if (index < 0) return@mapNotNull null
+        val lap = orderedLaps[index]
+        val startMillis = lap.dateStart.toEpochMilli()
+        val eventMillis = event.date.toEpochMilli()
+        val endMillis = orderedLaps.getOrNull(index + 1)?.dateStart?.toEpochMilli()
+            ?: startMillis + (lap.durationSeconds * 1000.0).toLong()
+        if (eventMillis >= endMillis || eventMillis < startMillis) return@mapNotNull null
+        TeamRadioLapMatch(
+            event = event,
+            lapNumber = lap.number,
+            elapsedSeconds = (eventMillis - startMillis) / 1000.0
+        )
+    }.sortedBy { it.event.date }
+}
+
 private data class OpenF1SessionMatch(
     val sessionKey: Int,
     val meetingName: String,
