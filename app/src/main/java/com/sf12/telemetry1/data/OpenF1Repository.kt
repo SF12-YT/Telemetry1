@@ -406,7 +406,7 @@ class TelemetryRepository {
                 val rawScope = row.text("scope").orEmpty().uppercase().trim()
                 val inferredFlag = inferRaceControlFlag(rawFlag, category, message) ?: continue
                 val scope = rawScope.takeIf { it in setOf("TRACK", "SECTOR", "DRIVER") }
-                    ?: if (inferredFlag == "YELLOW" && isSafetyCarMessage(category, message)) "TRACK" else continue
+                    ?: if (inferredFlag != "BLUE") "TRACK" else continue
                 val driver = row.optInt("driver_number", -1).takeIf { it > 0 }
                 val sector = row.optInt("sector", -1).takeIf { it in 1..3 }
                 if (scope == "DRIVER" && driver == null) continue
@@ -431,7 +431,7 @@ class TelemetryRepository {
         return "SAFETY CAR" in text || Regex("\\bVSC\\b").containsMatchIn(text)
     }
 
-    private fun inferRaceControlFlag(flag: String, category: String, message: String): String? {
+    internal fun inferRaceControlFlag(flag: String, category: String, message: String): String? {
         if (flag.isNotBlank()) return flag
         val text = "$category $message".uppercase()
         return when {
