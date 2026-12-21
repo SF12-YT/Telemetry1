@@ -226,6 +226,9 @@ data class F1Lap(
 
 data class GridDriverTelemetry(val driver: F1Driver, val points: List<TelemetryPoint>)
 
+data class DriverPositionSample(val timestampMillis: Long, val position: Int)
+data class DriverPositionSeries(val driver: F1Driver, val points: List<DriverPositionSample>)
+
 data class TelemetryPoint(
     val date: Instant,
     val speed: Double,
@@ -631,6 +634,30 @@ class TelemetryRepository {
                             val samples = getTelemetry(sessionKey, driver.number, lap)
                             if (samples.isEmpty()) null else GridDriverTelemetry(driver, samples)
                         }
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+        }.awaitAll().filterNotNull()
+    }
+
+    suspend fun getAllDriverPositions(sessionKey: Int): List<DriverPositionSeries> = coroutineScope {
+        val sessionDrivers = driversBySession[sessionKey] ?: getDrivers(sessionKey)
+        val semaphore = Semaphore(4)
+        sessionDrivers.map { driver ->
+            async {
+                semaphore.withPermit {
+                    try {
+                        val driverLaps = getLaps(sessionKey, driver.number)
+                        val samples = driverLaps.mapNotNull { lap ->
+                            lap.position?.let { position ->
+                                DriverPositionSample(lap.dateStart.toEpochMilli(), position)
+                            }
+                        }.sortedBy { it.timestampMillis }
+                        DriverPositionSeries(driver, samples).takeIf { it.points.isNotEmpty() }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (_: Exception) {
                         null
                     }
