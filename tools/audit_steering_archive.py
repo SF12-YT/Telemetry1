@@ -307,7 +307,9 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
         temporal_break_count = sum(temporal_boundaries.values())
         data_break_count = sum(data_boundaries.values())
         has_internal_gap = bool(internal_missing_ranges)
-        if coverage_fraction >= 0.95 and has_internal_gap:
+        if coverage_fraction >= 0.95 and (
+            has_internal_gap or temporal_break_count or data_break_count
+        ):
             if temporal_break_count and data_break_count:
                 underlying_coverage_class = "non_continuous_full_lap_with_mixed_breaks"
             elif temporal_break_count:
