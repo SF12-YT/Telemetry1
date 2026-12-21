@@ -1334,7 +1334,7 @@ private fun RedBullSteeringWheelPanel(
     val context = LocalContext.current
     val wheelImage = remember(context) {
         runCatching {
-            context.assets.open("rb21_wheel.webp").use { stream ->
+            context.assets.open("rb21_wheel.jpg").use { stream ->
                 BitmapFactory.decodeStream(stream)?.asImageBitmap()
             }
         }.getOrNull()
@@ -1355,7 +1355,7 @@ private fun RedBullSteeringWheelPanel(
                 // Preserve the supplied RB21 artwork and its native aspect ratio.
                 // The reserved height expands with rotation so the whole wheel stays visible.
                 val imageAspect = 1195f / 842f
-                val imageScale = 0.82f
+                val imageScale = 0.78f
                 val rotationRadians = Math.toRadians(abs(wheelVisualRotation).toDouble())
                 val rotatedHeightFraction = (
                     imageScale * (
