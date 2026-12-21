@@ -1637,7 +1637,7 @@ private fun BottomTelemetryDock(
 @Composable
 private fun RaceFlagBadge(flag: String?) {
     val normalized = flag?.uppercase()?.trim()
-    if (normalized !in setOf("RED", "YELLOW", "DOUBLE YELLOW", "GREEN", "CHEQUERED", "CHECKERED", "BLACK AND WHITE", "BLUE")) return
+    if (normalized !in setOf("RED", "YELLOW", "DOUBLE YELLOW", "GREEN", "CHEQUERED", "CHECKERED", "BLACK AND WHITE", "BLUE", "SC", "VSC")) return
 
     val pulseTransition = rememberInfiniteTransition(label = "yellow-flag-pulse")
     val yellowPulseAlpha by pulseTransition.animateFloat(
@@ -1649,10 +1649,11 @@ private fun RaceFlagBadge(flag: String?) {
         ),
         label = "yellow-flag-alpha"
     )
-    val shouldPulse = normalized == "YELLOW" || normalized == "DOUBLE YELLOW"
+    val isSafetyCar = normalized == "SC" || normalized == "VSC"
+    val shouldPulse = normalized == "YELLOW" || normalized == "DOUBLE YELLOW" || isSafetyCar
     Box(
         modifier = Modifier
-            .size(width = 27.dp, height = 22.dp)
+            .size(width = if (isSafetyCar) 36.dp else 27.dp, height = 22.dp)
             .clip(RoundedCornerShape(3.dp))
             .background(Color(0xFF202631))
             .then(if (shouldPulse) Modifier.graphicsLayer { alpha = yellowPulseAlpha } else Modifier),
@@ -1661,6 +1662,12 @@ private fun RaceFlagBadge(flag: String?) {
         when (normalized) {
             "RED" -> Box(Modifier.fillMaxSize().background(Color(0xFFD92D20)))
             "YELLOW" -> Box(Modifier.fillMaxSize().background(Color(0xFFFACC15)))
+            "SC", "VSC" -> Box(
+                Modifier.fillMaxSize().background(Color(0xFFFACC15)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(normalized, color = Color(0xFF302600), fontSize = 8.sp, fontWeight = FontWeight.Black)
+            }
             "DOUBLE YELLOW" -> Row(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFFFD84D)))
                 Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFE8B923)))
