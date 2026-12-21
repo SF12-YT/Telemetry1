@@ -249,7 +249,7 @@ private fun Telemetry1App() {
     var comparisonMetric by remember { mutableStateOf(TelemetryMetric.SPEED) }
 
     val isPracticeOrQualifying = selectedSession?.name?.uppercase()?.let {
-        it.contains("PRACTICE") || it.contains("QUALIFY")
+        it.contains("PRACTICE") || it.contains("QUALIFY") || it.contains("SHOOTOUT")
     } == true
     var playbackIndex by remember { mutableIntStateOf(0) }
     var playbackPosition by remember { mutableFloatStateOf(0f) }
