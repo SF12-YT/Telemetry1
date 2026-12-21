@@ -1,3 +1,4 @@
+import math
 import unittest
 
 from audit_steering_archive import audit
@@ -113,6 +114,33 @@ class SteeringArchiveAuditTests(unittest.TestCase):
         )
         self.assertFalse(report["coverage"]["full_lap_verified"])
         self.assertTrue(report["continuity"]["internal_missing_ranges"])
+
+    def test_multi_window_curvature_is_reported_for_clean_long_run(self):
+        radius = 100.0
+        distances = [float(i) for i in range(251)]
+        xs = [10.0 * radius * math.sin(d / radius) for d in distances]
+        ys = [10.0 * radius * (1.0 - math.cos(d / radius)) for d in distances]
+        report = audit(telemetry(times=[i * 0.1 for i in range(251)], xs=xs, ys=ys, distances=distances), expected_lap_length_m=250.0)
+        windows = report["curvature_multi_window_diagnostic_only"]["windows"]
+        for window in ("25", "50", "100"):
+            self.assertGreater(windows[window]["valid_estimates"], 0)
+            self.assertEqual(windows[window]["status"], "computed_within_contiguous_runs")
+        self.assertGreater(windows["25"]["abs_curvature_p50_per_m"], 0.0)
+
+    def test_curvature_uses_valid_sections_on_either_side_of_temporal_gap(self):
+        radius = 100.0
+        distances = [float(i) for i in range(251)]
+        times = [i * 0.1 for i in range(251)]
+        for i in range(126, len(times)):
+            times[i] += 1.0
+        xs = [10.0 * radius * math.sin(d / radius) for d in distances]
+        ys = [10.0 * radius * (1.0 - math.cos(d / radius)) for d in distances]
+        report = audit(telemetry(times=times, xs=xs, ys=ys, distances=distances), expected_lap_length_m=250.0)
+        self.assertFalse(report["quality"]["curvature_allowed"])
+        windows = report["curvature_multi_window_diagnostic_only"]["windows"]
+        self.assertGreater(windows["25"]["valid_estimates"], 0)
+        self.assertGreater(windows["50"]["valid_estimates"], 0)
+        self.assertEqual(report["curvature_diagnostic_only"]["scope"], "eligible_contiguous_runs_only")
 
     def test_distance_regression_is_a_data_boundary(self):
         report = audit(telemetry(distances=[0, 1, 2, 1, 2, 3]))
