@@ -2,6 +2,7 @@ package com.sf12.telemetry1
 
 import android.os.Bundle
 import android.graphics.BitmapFactory
+import android.util.Base64
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
@@ -1280,15 +1281,15 @@ private fun WheelDisplayCell(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
-    valueSize: Int = 8,
+    valueSize: Int = 4,
     valueColor: Color = Color(0xFFF1F3F5),
     labelColor: Color = Color(0xFFB9C2CC),
     boldValue: Boolean = true
 ) {
     Column(
         modifier = modifier.fillMaxSize()
-            .border(0.55.dp, Color(0xFFBEC7D2).copy(alpha = 0.82f))
-            .padding(horizontal = 1.dp, vertical = 0.5.dp),
+            .border(0.4.dp, Color(0xFFBEC7D2).copy(alpha = 0.72f))
+            .padding(horizontal = 0.5.dp, vertical = 0.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -1296,8 +1297,8 @@ private fun WheelDisplayCell(
             Text(
                 label,
                 color = labelColor,
-                fontSize = 7.sp,
-                lineHeight = 7.sp,
+                fontSize = 3.sp,
+                lineHeight = 3.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 softWrap = false
@@ -1307,7 +1308,7 @@ private fun WheelDisplayCell(
             value,
             color = valueColor,
             fontSize = valueSize.sp,
-            lineHeight = (valueSize + 1).sp,
+            lineHeight = valueSize.sp,
             fontWeight = if (boldValue) FontWeight.Black else FontWeight.Medium,
             maxLines = 1,
             softWrap = false,
@@ -1385,8 +1386,9 @@ private fun RedBullSteeringWheelPanel(
     val context = LocalContext.current
     val wheelImage = remember(context) {
         runCatching {
-            context.assets.open("rb21_wheel.webp").use { stream ->
-                BitmapFactory.decodeStream(stream)?.asImageBitmap()
+            context.assets.open("rb21_wheel.b64").bufferedReader().use { reader ->
+                val imageBytes = Base64.decode(reader.readText(), Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)?.asImageBitmap()
             }
         }.getOrNull()
     }
@@ -1448,44 +1450,44 @@ private fun RedBullSteeringWheelPanel(
                                         .background(Color(0xF20A0E14))
                                         .border(0.8.dp, Color(0xFFCFD5DC))
                                 ) {
-                                    Row(modifier = Modifier.weight(0.22f)) {
+                                    Row(modifier = Modifier.weight(0.27f)) {
                                         WheelDisplayCell(
                                             "S1",
                                             wheelSectorTime(lap?.sector1),
                                             Modifier.weight(1f),
-                                            valueSize = 10,
+                                            valueSize = 4,
                                             valueColor = Color(0xFFDAE7F4)
                                         )
                                         WheelDisplayCell(
                                             "RPM",
                                             rpm.toString(),
                                             Modifier.weight(1f),
-                                            valueSize = 12,
+                                            valueSize = 4,
                                             valueColor = Color(0xFFFFD08A)
                                         )
                                         WheelDisplayCell(
                                             "S2",
                                             wheelSectorTime(lap?.sector2),
                                             Modifier.weight(1f),
-                                            valueSize = 6,
+                                            valueSize = 3,
                                             valueColor = Color(0xFFDAE7F4)
                                         )
                                     }
 
-                                    Row(modifier = Modifier.weight(0.54f)) {
+                                    Row(modifier = Modifier.weight(0.48f)) {
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                             WheelDisplayCell(
                                                 "SPEED",
                                                 speed.roundToInt().toString(),
                                                 Modifier.weight(1f),
-                                                valueSize = 13,
+                                                valueSize = 5,
                                                 valueColor = Color(0xFF8FC7FF)
                                             )
                                             WheelDisplayCell(
                                                 "LAP",
                                                 lap?.number?.toString() ?: "--",
                                                 Modifier.weight(1f),
-                                                valueSize = 8
+                                                valueSize = 3
                                             )
                                         }
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -1508,7 +1510,7 @@ private fun RedBullSteeringWheelPanel(
                                             "GEAR",
                                             if (gear > 0) gear.toString() else "N",
                                             Modifier.weight(1f).fillMaxHeight(),
-                                            valueSize = 28,
+                                            valueSize = 10,
                                             valueColor = Color.White
                                         )
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -1529,7 +1531,7 @@ private fun RedBullSteeringWheelPanel(
                                         }
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                             WheelDisplayCell(
-                                                "BRAKE BIAS",
+                                                "BIAS",
                                                 "--.-%",
                                                 Modifier.weight(1f),
                                                 valueSize = 10
@@ -1538,12 +1540,12 @@ private fun RedBullSteeringWheelPanel(
                                                 "FUEL",
                                                 "--.- kg",
                                                 Modifier.weight(1f),
-                                                valueSize = 7
+                                                valueSize = 4
                                             )
                                         }
                                     }
 
-                                    Row(modifier = Modifier.weight(0.24f)) {
+                                    Row(modifier = Modifier.weight(0.25f)) {
                                         WheelDisplayCell(
                                             "DRS",
                                             if (drsActive) "OPEN" else "OFF",
