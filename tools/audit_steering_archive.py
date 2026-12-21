@@ -144,7 +144,9 @@ def centred_curvature(distance: list[float], xs: list[float], ys: list[float],
 
 
 def audit(root: dict[str, Any], max_gap_s: float = 0.5,
-          window_m: float = 25.0) -> dict[str, Any]:
+          window_m: float = 25.0,
+          expected_lap_length_m: float | None = None,
+          edge_tolerance_m: float = 50.0) -> dict[str, Any]:
     data = root.get("tel", root)
     if not isinstance(data, dict):
         raise ValueError("Expected a telemetry object or {'tel': telemetry}.")
@@ -260,14 +262,79 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
     dt_p95 = percentile(dts, 0.95)
     dt_max = max(dts) if dts else None
 
-    # Merge overlapping/touching valid distance intervals to avoid double-counting.
+    # Clip intervals to the expected lap domain when one is supplied, then
+    # merge overlaps so coverage is an interval union rather than a raw sum.
+    clipped_intervals: list[tuple[float, float]] = []
+    clipped_out_of_range_spans_m = 0.0
+    for start, end in covered_intervals:
+        if expected_lap_length_m is not None and expected_lap_length_m > 0:
+            if start < 0:
+                clipped_out_of_range_spans_m += max(0.0, min(end, 0.0) - start)
+            if end > expected_lap_length_m:
+                clipped_out_of_range_spans_m += max(
+                    0.0, end - max(start, expected_lap_length_m)
+                )
+            start = max(0.0, start)
+            end = min(expected_lap_length_m, end)
+        if end > start:
+            clipped_intervals.append((start, end))
+
     merged: list[list[float]] = []
-    for start, end in sorted(covered_intervals):
+    for start, end in sorted(clipped_intervals):
         if not merged or start > merged[-1][1]:
             merged.append([start, end])
         else:
             merged[-1][1] = max(merged[-1][1], end)
     interval_union_covered_m = sum(end - start for start, end in merged)
+
+    leading_missing_range = None
+    trailing_missing_range = None
+    internal_missing_ranges: list[list[float]] = []
+    coverage_fraction = None
+    underlying_coverage_class = "unknown_coverage"
+    if expected_lap_length_m is not None and expected_lap_length_m > 0:
+        first = merged[0][0] if merged else expected_lap_length_m
+        last = merged[-1][1] if merged else 0.0
+        if first > 0:
+            leading_missing_range = [0.0, first]
+        for left, right in zip(merged, merged[1:]):
+            if right[0] > left[1]:
+                internal_missing_ranges.append([left[1], right[0]])
+        if last < expected_lap_length_m:
+            trailing_missing_range = [last, expected_lap_length_m]
+        coverage_fraction = interval_union_covered_m / expected_lap_length_m
+
+        temporal_break_count = sum(temporal_boundaries.values())
+        data_break_count = sum(data_boundaries.values())
+        has_internal_gap = bool(internal_missing_ranges)
+        if coverage_fraction >= 0.95 and has_internal_gap:
+            if temporal_break_count and data_break_count:
+                underlying_coverage_class = "non_continuous_full_lap_with_mixed_breaks"
+            elif temporal_break_count:
+                underlying_coverage_class = "non_continuous_full_lap_with_temporal_breaks"
+            else:
+                underlying_coverage_class = "non_continuous_full_lap_with_data_breaks"
+        elif (
+            coverage_fraction >= 0.95
+            and not has_internal_gap
+            and (leading_missing_range is None or leading_missing_range[1] <= edge_tolerance_m)
+            and (trailing_missing_range is None or expected_lap_length_m - trailing_missing_range[0] <= edge_tolerance_m)
+        ):
+            if leading_missing_range is None and trailing_missing_range is None:
+                underlying_coverage_class = "verified_continuous_full_lap"
+            else:
+                underlying_coverage_class = "verified_full_lap_with_edge_tolerance"
+        else:
+            underlying_coverage_class = "partial_lap"
+
+    coverage_class = (
+        "disqualified_channel_length_mismatch"
+        if length_mismatch else underlying_coverage_class
+    )
+    full_lap_verified = underlying_coverage_class in (
+        "verified_continuous_full_lap",
+        "verified_full_lap_with_edge_tolerance",
+    ) and not length_mismatch
 
     coverage_ok = all(
         coverage[k]["present"] and coverage[k]["coverage_pct"] >= 95.0
@@ -302,12 +369,6 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
         if distance_span > 0 else None
     )
 
-    if length_mismatch:
-        coverage_class = "disqualified_channel_length_mismatch"
-    else:
-        # No expected circuit length is supplied by the existing CLI, so a
-        # complete-lap claim would be unsupported. Report evidence, not a guess.
-        coverage_class = "unknown_coverage"
 
     return {
         "sample_count": sample_count,
@@ -329,10 +390,13 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
             "boundary_count": sum(temporal_boundaries.values()) + sum(data_boundaries.values()),
             "valid_distance_interval_union_m": interval_union_covered_m,
             "distance_span_m": distance_span,
-            "leading_missing_range": None,
-            "internal_missing_ranges": [],
-            "trailing_missing_range": None,
-            "missing_ranges_status": "not_evaluable_without_expected_lap_length",
+            "expected_lap_length_m": expected_lap_length_m,
+            "coverage_fraction": coverage_fraction,
+            "leading_missing_range": leading_missing_range,
+            "internal_missing_ranges": internal_missing_ranges,
+            "trailing_missing_range": trailing_missing_range,
+            "clipped_out_of_range_spans_m": clipped_out_of_range_spans_m,
+            "missing_ranges_status": "evaluated" if expected_lap_length_m else "not_evaluable_without_expected_lap_length",
         },
         "distance_jump_diagnostics": {
             "count": len(distance_jumps),
@@ -351,13 +415,17 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
         },
         "coverage": {
             "classification": coverage_class,
-            "underlying_coverage_class": "unknown_coverage",
-            "expected_lap_length_m": None,
-            "full_lap_verified": False,
+            "underlying_coverage_class": underlying_coverage_class,
+            "expected_lap_length_m": expected_lap_length_m,
+            "full_lap_verified": full_lap_verified,
+            "minimum_sample_floor": None,
+            "minimum_sample_floor_applied": False,
             "reason": (
                 "required channel arrays have unequal lengths"
                 if length_mismatch else
                 "expected lap length is not supplied; full-lap coverage cannot be verified"
+                if expected_lap_length_m is None else
+                "coverage classification derived from interval union and continuity evidence"
             ),
         },
         "quality": {
@@ -402,10 +470,16 @@ def main() -> None:
     parser.add_argument("--lap", type=int)
     parser.add_argument("--max-gap-s", type=float, default=0.5)
     parser.add_argument("--window-m", type=float, default=25.0)
+    parser.add_argument("--expected-lap-length-m", type=float)
+    parser.add_argument("--edge-tolerance-m", type=float, default=50.0)
     args = parser.parse_args()
 
     root = json.loads(args.input.read_text(encoding="utf-8"))
-    report = audit(root, max_gap_s=args.max_gap_s, window_m=args.window_m)
+    report = audit(
+        root, max_gap_s=args.max_gap_s, window_m=args.window_m,
+        expected_lap_length_m=args.expected_lap_length_m,
+        edge_tolerance_m=args.edge_tolerance_m,
+    )
     report["source"] = {
         "file": str(args.input),
         "year": args.year,
