@@ -1570,11 +1570,11 @@ private fun AllDriverPositionChart(
                         drawLine(GridLine, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1.dp.toPx())
                     }
                     dated.forEach { (entry, samples) ->
-                        val visible = samples.filter { it.date.toEpochMilli().toDouble() in xMin..xMax }
+                        val visible = samples.filter { it.timestampMillis.toDouble() in xMin..xMax }
                         if (visible.size > 1) {
                             val path = Path()
                             visible.forEachIndexed { index, point ->
-                                val x = ((point.date.toEpochMilli().toDouble() - xMin) / (xMax - xMin).coerceAtLeast(1.0)).toFloat() * size.width
+                                val x = ((point.timestampMillis.toDouble() - xMin) / (xMax - xMin).coerceAtLeast(1.0)).toFloat() * size.width
                                 val y = ((point.position - 1).toFloat() / (maxPosition - 1).toFloat()).coerceIn(0f, 1f) * (size.height - 8.dp.toPx()) + 4.dp.toPx()
                                 if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                             }
