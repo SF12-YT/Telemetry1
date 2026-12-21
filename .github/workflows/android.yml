@@ -44,6 +44,26 @@ jobs:
             python tools/audit_steering_archive.py "$file" --year "$year" --session "Abu Dhabi Grand Prix / Practice 1" --driver VER --lap 1
           done
 
+          echo "===== Nine clean PB qualifying laps ====="
+          while IFS='|' read -r year circuit driver lap length; do
+            encoded_circuit="${circuit// /%20}"
+            url="https://raw.githubusercontent.com/TracingInsights/${year}/main/${encoded_circuit}/Qualifying/${driver}/${lap}_tel.json"
+            file="/tmp/steering-audit/${year}-${driver}-lap${lap}-pb.json"
+            curl --fail --location --silent --show-error "$url" --output "$file"
+            echo "===== ${year} ${circuit} ${driver} lap ${lap}; expected ${length} m ====="
+            python tools/audit_steering_archive.py "$file" --year "$year" --session "Qualifying" --driver "$driver" --lap "$lap" --expected-lap-length-m "$length"
+          done <<'PB_LAPS'
+          2018|Abu Dhabi Grand Prix|HAM|17|5554
+          2018|Monaco Grand Prix|HAM|21|3337
+          2021|Abu Dhabi Grand Prix|VER|15|5281
+          2021|Monaco Grand Prix|VER|18|3337
+          2021|Italian Grand Prix|VER|15|5793
+          2025|Abu Dhabi Grand Prix|VER|17|5281
+          2025|Monaco Grand Prix|VER|17|3337
+          2025|Australian Grand Prix|VER|16|5278
+          2025|Bahrain Grand Prix|VER|16|5412
+          PB_LAPS
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
