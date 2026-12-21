@@ -1469,7 +1469,7 @@ private fun RedBullSteeringWheelPanel(
                                             "S2",
                                             wheelSectorTime(lap?.sector2),
                                             Modifier.weight(1f),
-                                            valueSize = 3,
+                                            valueSize = 4,
                                             valueColor = Color(0xFFDAE7F4)
                                         )
                                     }
@@ -1480,14 +1480,14 @@ private fun RedBullSteeringWheelPanel(
                                                 "SPEED",
                                                 speed.roundToInt().toString(),
                                                 Modifier.weight(1f),
-                                                valueSize = 5,
+                                                valueSize = 4,
                                                 valueColor = Color(0xFF8FC7FF)
                                             )
                                             WheelDisplayCell(
                                                 "LAP",
                                                 lap?.number?.toString() ?: "--",
                                                 Modifier.weight(1f),
-                                                valueSize = 3
+                                                valueSize = 4
                                             )
                                         }
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -1495,14 +1495,14 @@ private fun RedBullSteeringWheelPanel(
                                                 "",
                                                 "--.-°",
                                                 Modifier.weight(1f),
-                                                valueSize = 6,
+                                                valueSize = 4,
                                                 valueColor = Color(0xFFFFD08A)
                                             )
                                             WheelDisplayCell(
                                                 "",
                                                 "--.-°",
                                                 Modifier.weight(1f),
-                                                valueSize = 6,
+                                                valueSize = 4,
                                                 valueColor = Color(0xFFFFD08A)
                                             )
                                         }
@@ -1510,7 +1510,7 @@ private fun RedBullSteeringWheelPanel(
                                             "GEAR",
                                             if (gear > 0) gear.toString() else "N",
                                             Modifier.weight(1f).fillMaxHeight(),
-                                            valueSize = 10,
+                                            valueSize = 6,
                                             valueColor = Color.White
                                         )
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -1518,14 +1518,14 @@ private fun RedBullSteeringWheelPanel(
                                                 "",
                                                 "--.-°",
                                                 Modifier.weight(1f),
-                                                valueSize = 6,
+                                                valueSize = 4,
                                                 valueColor = Color(0xFFFFD08A)
                                             )
                                             WheelDisplayCell(
                                                 "",
                                                 "--.-°",
                                                 Modifier.weight(1f),
-                                                valueSize = 6,
+                                                valueSize = 4,
                                                 valueColor = Color(0xFFFFD08A)
                                             )
                                         }
@@ -1534,7 +1534,7 @@ private fun RedBullSteeringWheelPanel(
                                                 "BIAS",
                                                 "--.-%",
                                                 Modifier.weight(1f),
-                                                valueSize = 10
+                                                valueSize = 4
                                             )
                                             WheelDisplayCell(
                                                 "FUEL",
@@ -1550,21 +1550,21 @@ private fun RedBullSteeringWheelPanel(
                                             "DRS",
                                             if (drsActive) "OPEN" else "OFF",
                                             Modifier.weight(1f),
-                                            valueSize = 7,
+                                            valueSize = 4,
                                             valueColor = if (drsActive) Color(0xFF63E6A2) else Color(0xFFCED5DE)
                                         )
                                         WheelDisplayCell(
                                             "LAP TIME",
                                             wheelLapTime(lapElapsedSeconds),
                                             Modifier.weight(1.2f),
-                                            valueSize = 7,
+                                            valueSize = 4,
                                             valueColor = Color(0xFFFFD08A)
                                         )
                                         WheelDisplayCell(
                                             "ERS",
                                             "--%",
                                             Modifier.weight(1f),
-                                            valueSize = 7
+                                            valueSize = 4
                                         )
                                     }
                                 }
