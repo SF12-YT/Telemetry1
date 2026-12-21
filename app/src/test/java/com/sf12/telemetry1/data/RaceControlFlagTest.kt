@@ -65,7 +65,7 @@ class RaceControlFlagTest {
             event(30, "GREEN", "Track")
         )
 
-        assertNull(activeRaceControlFlag(events, t0.plusSeconds(4), 4, 1, defaultGreen = true)?.takeIf { it.flag != "GREEN" })
+        assertNull(activeRaceControlFlag(events, t0.plusSeconds(4), 4, 1))
         assertEquals("VSC", activeRaceControlFlag(events, t0.plusSeconds(8), 4, 1)?.flag)
         assertEquals("GREEN", activeRaceControlFlag(events, t0.plusSeconds(15), 4, 1, defaultGreen = true)?.flag)
         assertEquals("SC", activeRaceControlFlag(events, t0.plusSeconds(25), 4, 1)?.flag)
