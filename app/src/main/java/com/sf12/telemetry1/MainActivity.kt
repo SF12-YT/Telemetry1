@@ -897,6 +897,39 @@ private fun Telemetry1App() {
                     AppPage.GRAPHS -> item {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SectionHeading("GRAPHS", "${selectedDriver?.acronym ?: "Driver"} · Lap ${selectedLap?.number ?: "—"}")
+                            SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
+                            GraphViewModeControls(graphViewMode) { graphViewMode = it }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                TelemetryMetric.entries.forEach { metric ->
+                                    FilterChip(
+                                        selected = metric in selectedMetrics,
+                                        onClick = {
+                                            selectedMetrics = when {
+                                                metric in selectedMetrics && selectedMetrics.size > 1 -> selectedMetrics - metric
+                                                metric !in selectedMetrics -> selectedMetrics + metric
+                                                else -> selectedMetrics
+                                            }
+                                        },
+                                        label = { Text(metric.label, fontSize = 10.sp) },
+                                        colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = metric.colour.copy(alpha = 0.22f),
+                                            selectedLabelColor = metric.colour,
+                                            labelColor = TextMuted
+                                        )
+                                    )
+                                }
+                            }
+                            MetricChart(
+                                points = telemetry,
+                                metrics = selectedMetrics,
+                                playheadPosition = playbackPosition,
+                                viewMode = graphViewMode,
+                                calibration = brakeCalibration,
+                                calibrating = brakeCalibrationBusy
+                            )
                             if (isPracticeOrQualifying) {
                                 SectionHeading("SESSION ANALYSIS", "FP / Qualifying · ${selectedGridEntries.size} drivers selected")
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -911,13 +944,12 @@ private fun Telemetry1App() {
                                         label = { Text("ALL-DRIVER POSITIONS", fontSize = 9.sp) }
                                     )
                                 }
-                                GraphViewModeControls(graphViewMode) { graphViewMode = it }
                                 if (sessionAnalysisGraph == SessionAnalysisGraph.DRIVER_COMPARISON) {
                                     Row(
                                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        listOf(TelemetryMetric.SPEED, TelemetryMetric.THROTTLE, TelemetryMetric.BRAKE_STATE, TelemetryMetric.RPM).forEach { metric ->
+                                        TelemetryMetric.entries.forEach { metric ->
                                             FilterChip(
                                                 selected = comparisonMetric == metric,
                                                 onClick = { comparisonMetric = metric },
@@ -945,40 +977,6 @@ private fun Telemetry1App() {
                                         viewMode = graphViewMode
                                     )
                                 }
-                            } else {
-                                SectionHeading("TELEMETRY TRACE", "${telemetry.size} samples · relative lap profile")
-                                GraphViewModeControls(graphViewMode) { graphViewMode = it }
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    TelemetryMetric.entries.forEach { metric ->
-                                        FilterChip(
-                                            selected = metric in selectedMetrics,
-                                            onClick = {
-                                                selectedMetrics = when {
-                                                    metric in selectedMetrics && selectedMetrics.size > 1 -> selectedMetrics - metric
-                                                    metric !in selectedMetrics -> selectedMetrics + metric
-                                                    else -> selectedMetrics
-                                                }
-                                            },
-                                            label = { Text(metric.label, fontSize = 10.sp) },
-                                            colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = metric.colour.copy(alpha = 0.22f),
-                                                selectedLabelColor = metric.colour,
-                                                labelColor = TextMuted
-                                            )
-                                        )
-                                    }
-                                }
-                                MetricChart(
-                                    points = telemetry,
-                                    metrics = selectedMetrics,
-                                    playheadPosition = playbackPosition,
-                                    viewMode = graphViewMode,
-                                    calibration = brakeCalibration,
-                                    calibrating = brakeCalibrationBusy
-                                )
                             }
                         }
                     }
