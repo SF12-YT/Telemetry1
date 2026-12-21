@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -103,8 +104,6 @@ import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -1277,6 +1276,56 @@ private fun SharedPlaybackBar(
 
 
 @Composable
+private fun WheelDisplayCell(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueSize: Int = 8,
+    valueColor: Color = Color(0xFFF1F3F5),
+    labelColor: Color = Color(0xFFB9C2CC),
+    boldValue: Boolean = true
+) {
+    Column(
+        modifier = modifier.fillMaxSize()
+            .border(0.55.dp, Color(0xFFBEC7D2).copy(alpha = 0.82f))
+            .padding(horizontal = 1.dp, vertical = 0.5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            label,
+            color = labelColor,
+            fontSize = 4.sp,
+            lineHeight = 4.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            value,
+            color = valueColor,
+            fontSize = valueSize.sp,
+            lineHeight = (valueSize + 1).sp,
+            fontWeight = if (boldValue) FontWeight.Black else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip
+        )
+    }
+}
+
+private fun wheelSectorTime(seconds: Double?): String =
+    seconds?.takeIf { it.isFinite() && it > 0.0 }
+        ?.let { String.format(Locale.US, "%.3f", it) }
+        ?: "--.---"
+
+private fun wheelLapTime(seconds: Double?): String =
+    seconds?.takeIf { it.isFinite() && it > 0.0 }?.let {
+        val minutes = (it / 60.0).toInt()
+        String.format(Locale.US, "%d:%06.3f", minutes, it - minutes * 60.0)
+    } ?: "--:--.---"
+
+@Composable
 private fun RedBullSteeringWheelPanel(
     points: List<TelemetryPoint>,
     position: Float,
@@ -1308,10 +1357,8 @@ private fun RedBullSteeringWheelPanel(
     val a = points[lower]
     val b = points[upper]
     val speed = a.speed + (b.speed - a.speed) * fraction
-    val throttle = (a.throttle + (b.throttle - a.throttle) * fraction).coerceIn(0.0, 100.0)
     val rpm = (a.rpm + (b.rpm - a.rpm) * fraction).roundToInt()
     val gear = if (fraction < 0.5f) a.gear else b.gear
-    val brakeOn = if (fraction < 0.5f) a.brake else b.brake
     val drs = if (fraction < 0.5f) a.drs else b.drs
     val recordedSteering = when {
         a.steeringAngle != null && b.steeringAngle != null ->
@@ -1324,9 +1371,6 @@ private fun RedBullSteeringWheelPanel(
     }
     val estimatedWheelAngle = steeringEstimate?.steeringWheelAngleDegrees
     val displayedWheelAngle = recordedSteering?.toDouble() ?: estimatedWheelAngle
-    // FastF1 XY coordinates use archive units scaled by ten relative to metres.
-    // Positive geometric curvature is a left turn in the track plane; negate it
-    // for the Android screen-plane rotation direction.
     val wheelVisualRotation = (
         recordedSteering?.toDouble() ?: -(estimatedWheelAngle ?: 0.0)
     ).toFloat().coerceIn(-90f, 90f)
@@ -1341,7 +1385,7 @@ private fun RedBullSteeringWheelPanel(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionHeading("STEERING WHEEL", "Red Bull · $year · ${driver.acronym}")
+        SectionHeading("STEERING WHEEL", "Red Bull · $year · \${driver.acronym}")
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF10151D)),
@@ -1352,28 +1396,23 @@ private fun RedBullSteeringWheelPanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Preserve the supplied RB21 artwork and its native aspect ratio.
-                // The reserved height expands with rotation so the whole wheel stays visible.
                 val imageAspect = 1195f / 842f
                 val imageScale = 0.78f
-                val rotationRadians = Math.toRadians(abs(wheelVisualRotation).toDouble())
-                val rotatedHeightFraction = (
-                    imageScale * (
-                        sin(rotationRadians).toFloat() +
-                            (1f / imageAspect) * cos(rotationRadians).toFloat()
-                        ) * 1.05f
-                    ).coerceAtLeast(0.1f)
-
+                // Reserve one constant diagonal-sized viewport. The rotated image and
+                // its LCD overlay move inside it; telemetry rows never trigger reflow.
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier.fillMaxWidth()
-                            .height(maxWidth * rotatedHeightFraction)
+                            .height(maxWidth * imageScale * 1.24f)
                     ) {
                         Box(
                             modifier = Modifier.fillMaxWidth(imageScale)
                                 .aspectRatio(imageAspect)
                                 .align(Alignment.Center)
-                                .graphicsLayer { rotationZ = wheelVisualRotation }
+                                .graphicsLayer {
+                                    rotationZ = wheelVisualRotation
+                                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
+                                }
                         ) {
                             if (wheelImage != null) {
                                 Image(
@@ -1389,101 +1428,135 @@ private fun RedBullSteeringWheelPanel(
                                     fontSize = 10.sp
                                 )
                             }
+
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                Box(
+                                Column(
                                     modifier = Modifier.offset(
-                                        x = maxWidth * 0.342f,
-                                        y = maxHeight * 0.137f
+                                        x = maxWidth * 0.333f,
+                                        y = maxHeight * 0.135f
                                     )
-                                        .width(maxWidth * 0.316f)
-                                        .height(maxHeight * 0.276f)
+                                        .width(maxWidth * 0.335f)
+                                        .height(maxHeight * 0.278f)
+                                        .clip(RoundedCornerShape(1.5.dp))
+                                        .background(Color(0xF20A0E14))
+                                        .border(0.8.dp, Color(0xFFCFD5DC))
                                 ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxSize().padding(
-                                            horizontal = 2.dp,
-                                            vertical = 1.dp
-                                        ),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.SpaceEvenly
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.Bottom,
-                                            horizontalArrangement = Arrangement.Center
-                                        ) {
-                                            Text(
+                                    Row(modifier = Modifier.weight(0.22f)) {
+                                        WheelDisplayCell(
+                                            "S1",
+                                            wheelSectorTime(lap?.sector1),
+                                            Modifier.weight(1f),
+                                            valueSize = 6,
+                                            valueColor = Color(0xFFDAE7F4)
+                                        )
+                                        WheelDisplayCell(
+                                            "RPM",
+                                            compactNumber(rpm),
+                                            Modifier.weight(1f),
+                                            valueSize = 8,
+                                            valueColor = Color(0xFFFFD08A)
+                                        )
+                                        WheelDisplayCell(
+                                            "S2",
+                                            wheelSectorTime(lap?.sector2),
+                                            Modifier.weight(1f),
+                                            valueSize = 6,
+                                            valueColor = Color(0xFFDAE7F4)
+                                        )
+                                    }
+
+                                    Row(modifier = Modifier.weight(0.54f)) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            WheelDisplayCell(
+                                                "SPEED",
                                                 speed.roundToInt().toString(),
-                                                color = Color(0xFFB51F2A),
-                                                fontSize = 25.sp,
-                                                lineHeight = 27.sp,
-                                                fontWeight = FontWeight.Black
+                                                Modifier.weight(1f),
+                                                valueSize = 9,
+                                                valueColor = Color(0xFF8FC7FF)
                                             )
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(
-                                                "KM/H",
-                                                color = Color(0xFF30343A),
-                                                fontSize = 7.sp,
-                                                fontWeight = FontWeight.Black
+                                            WheelDisplayCell(
+                                                "LAP",
+                                                lap?.number?.toString() ?: "--",
+                                                Modifier.weight(1f),
+                                                valueSize = 8
                                             )
                                         }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceEvenly,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Text(
-                                                    if (gear > 0) gear.toString() else "N",
-                                                    color = Color(0xFF17191D),
-                                                    fontSize = 17.sp,
-                                                    lineHeight = 18.sp,
-                                                    fontWeight = FontWeight.Black
-                                                )
-                                                Text(
-                                                    "GEAR",
-                                                    color = Color(0xFF45494E),
-                                                    fontSize = 6.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Text(
-                                                    compactNumber(rpm),
-                                                    color = Color(0xFF17191D),
-                                                    fontSize = 14.sp,
-                                                    lineHeight = 16.sp,
-                                                    fontWeight = FontWeight.Black
-                                                )
-                                                Text(
-                                                    "RPM",
-                                                    color = Color(0xFF45494E),
-                                                    fontSize = 6.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                "THR ${throttle.roundToInt()}%",
-                                                color = Color(0xFF176B4B),
-                                                fontSize = 6.sp,
-                                                fontWeight = FontWeight.Black
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            WheelDisplayCell(
+                                                "TYRE FL",
+                                                "--.-°C",
+                                                Modifier.weight(1f),
+                                                valueSize = 6,
+                                                valueColor = Color(0xFFFFD08A)
                                             )
-                                            Text(
-                                                if (brakeOn) "BRK ON" else "BRK OFF",
-                                                color = if (brakeOn) Color(0xFFB51F2A) else Color(0xFF45494E),
-                                                fontSize = 6.sp,
-                                                fontWeight = FontWeight.Black
-                                            )
-                                            Text(
-                                                if (drsActive) "DRS OPEN" else "DRS",
-                                                color = if (drsActive) Color(0xFF176B4B) else Color(0xFF45494E),
-                                                fontSize = 6.sp,
-                                                fontWeight = FontWeight.Black
+                                            WheelDisplayCell(
+                                                "TYRE RL",
+                                                "--.-°C",
+                                                Modifier.weight(1f),
+                                                valueSize = 6,
+                                                valueColor = Color(0xFFFFD08A)
                                             )
                                         }
+                                        WheelDisplayCell(
+                                            "GEAR",
+                                            if (gear > 0) gear.toString() else "N",
+                                            Modifier.weight(1f),
+                                            valueSize = 18,
+                                            valueColor = Color.White
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            WheelDisplayCell(
+                                                "TYRE FR",
+                                                "--.-°C",
+                                                Modifier.weight(1f),
+                                                valueSize = 6,
+                                                valueColor = Color(0xFFFFD08A)
+                                            )
+                                            WheelDisplayCell(
+                                                "TYRE RR",
+                                                "--.-°C",
+                                                Modifier.weight(1f),
+                                                valueSize = 6,
+                                                valueColor = Color(0xFFFFD08A)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            WheelDisplayCell(
+                                                "BRAKE BIAS",
+                                                "--.-%",
+                                                Modifier.weight(1f),
+                                                valueSize = 7
+                                            )
+                                            WheelDisplayCell(
+                                                "FUEL",
+                                                "--.- kg",
+                                                Modifier.weight(1f),
+                                                valueSize = 7
+                                            )
+                                        }
+                                    }
+
+                                    Row(modifier = Modifier.weight(0.24f)) {
+                                        WheelDisplayCell(
+                                            "DRS",
+                                            if (drsActive) "OPEN" else "OFF",
+                                            Modifier.weight(1f),
+                                            valueSize = 7,
+                                            valueColor = if (drsActive) Color(0xFF63E6A2) else Color(0xFFCED5DE)
+                                        )
+                                        WheelDisplayCell(
+                                            "LAP TIME",
+                                            wheelLapTime(lap?.durationSeconds),
+                                            Modifier.weight(1.2f),
+                                            valueSize = 7,
+                                            valueColor = Color(0xFFFFD08A)
+                                        )
+                                        WheelDisplayCell(
+                                            "ERS",
+                                            "--%",
+                                            Modifier.weight(1f),
+                                            valueSize = 7
+                                        )
                                     }
                                 }
                             }
@@ -1527,9 +1600,9 @@ private fun RedBullSteeringWheelPanel(
                 Text(
                     when {
                         recordedSteering != null ->
-                            "The archive steering channel is used when present; the geometry estimate remains available as a cross-check."
+                            "Recorded steering is shown when present; otherwise rotation uses the geometric estimate."
                         steeringEstimate != null ->
-                            "Geometry estimate from a 50 m path window. Baseline wheelbase and steering ratio are assumptions, not measured RB21 setup values."
+                            "Geometry-based estimate. Wheelbase and steering ratio remain provisional calibration values."
                         else ->
                             "Estimate unavailable here: continuous X/Y and distance data are required across the 50 m window."
                     },
@@ -1539,7 +1612,7 @@ private fun RedBullSteeringWheelPanel(
             }
         }
         Text(
-            "SUPPLIED RB21 IMAGE · LIVE TELEMETRY OVERLAY · GEOMETRIC STEERING ESTIMATE",
+            "RB21 WHEEL · 15-FIELD DISPLAY · FIXED LAYOUT DURING ROTATION",
             color = Color(0xFF8DADE0),
             fontSize = 8.sp,
             fontWeight = FontWeight.Bold,
