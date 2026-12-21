@@ -143,6 +143,60 @@ def centred_curvature(distance: list[float], xs: list[float], ys: list[float],
     return result
 
 
+
+def curvature_window_diagnostics(
+    segments: list[tuple[list[float], list[float], list[float]]],
+    window_lengths_m: tuple[float, ...],
+) -> dict[str, Any]:
+    """Summarise curvature independently inside each contiguous valid run.
+
+    Windows are full spatial lengths; centred_curvature receives half the
+    requested length. No estimate is allowed to interpolate across a run edge.
+    Values are multiplied by ten to convert the archive's supported 0.1 m XY
+    units to metres. Results remain diagnostic, not steering-angle estimates.
+    """
+    report: dict[str, Any] = {}
+    for window_m in window_lengths_m:
+        all_values: list[float] = []
+        run_reports: list[dict[str, Any]] = []
+        for run_index, (run_d, run_x, run_y) in enumerate(segments):
+            span_m = run_d[-1] - run_d[0] if len(run_d) > 1 else 0.0
+            if span_m < window_m:
+                continue
+            estimates = [
+                value * 10.0
+                for value in centred_curvature(run_d, run_x, run_y, window_m / 2.0)
+            ]
+            if not estimates:
+                continue
+            all_values.extend(estimates)
+            run_reports.append({
+                "run_index": run_index,
+                "sample_count": len(run_d),
+                "distance_span_m": span_m,
+                "estimate_count": len(estimates),
+                "abs_curvature_p50_per_m": percentile(
+                    [abs(value) for value in estimates], 0.50
+                ),
+                "abs_curvature_p95_per_m": percentile(
+                    [abs(value) for value in estimates], 0.95
+                ),
+            })
+        absolute = [abs(value) for value in all_values]
+        report[str(int(window_m) if window_m.is_integer() else window_m)] = {
+            "window_length_m": window_m,
+            "valid_estimates": len(all_values),
+            "eligible_run_count": len(run_reports),
+            "abs_curvature_p50_per_m": percentile(absolute, 0.50),
+            "abs_curvature_p95_per_m": percentile(absolute, 0.95),
+            "abs_curvature_max_per_m": max(absolute) if absolute else None,
+            "runs": run_reports,
+            "status": "computed_within_contiguous_runs" if all_values
+                      else "no_run_long_enough_for_window",
+        }
+    return report
+
+
 def audit(root: dict[str, Any], max_gap_s: float = 0.5,
           window_m: float = 25.0,
           expected_lap_length_m: float | None = None,
@@ -237,8 +291,8 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
             })
 
         pair_valid = dt > 0 and dt <= max_gap_s and dd > 0
+        chord = math.hypot(x - px, y - py)
         if pair_valid:
-            chord = math.hypot(x - px, y - py)
             valid_pairs += 1
             positive_distance_sum += max(0.0, dd)
             if chord <= 1e-9:
@@ -248,9 +302,11 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
             if dd > 0:
                 covered_intervals.append((pd, d))
 
-        # Curvature runs require strictly increasing distance and a valid
-        # temporal pair. Never bridge gaps, regressions, or duplicate distance.
-        if pair_valid and dd > 0:
+        # Curvature runs require a valid temporal pair, strictly increasing
+        # distance, and a non-duplicate XY endpoint. A rejected pair closes
+        # the current run; the current sample may start the next one.
+        curvature_pair_valid = pair_valid and dd > 0 and chord > 1e-9
+        if curvature_pair_valid:
             current_d.append(d)
             current_x.append(x)
             current_y.append(y)
@@ -368,14 +424,23 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
     )
     quality_ok = coverage_ok and timing_ok and geometry_ok and not length_mismatch
 
-    curvature: list[float] = []
-    if quality_ok:
-        for segment_d, segment_x, segment_y in contiguous_segments:
-            raw = centred_curvature(segment_d, segment_x, segment_y, window_m / 2.0)
-            curvature.extend(value * 10.0 for value in raw)
+    # Curvature is now evaluated per eligible continuous run, rather than
+    # requiring the entire lap to pass global timing gates. This preserves
+    # usable sections on laps with isolated sampling gaps without bridging them.
+    requested_curvature: list[float] = []
+    for segment_d, segment_x, segment_y in contiguous_segments:
+        if len(segment_d) >= 3 and segment_d[-1] - segment_d[0] >= window_m:
+            raw = centred_curvature(
+                segment_d, segment_x, segment_y, window_m / 2.0
+            )
+            requested_curvature.extend(value * 10.0 for value in raw)
+
+    multi_window_curvature = curvature_window_diagnostics(
+        contiguous_segments, (25.0, 50.0, 100.0)
+    )
 
     acc_y = [x for x in values(data, "acc_y") if x is not None]
-    curvature_abs = [abs(x) for x in curvature]
+    curvature_abs = [abs(x) for x in requested_curvature]
     distance_span = (
         max((row[3] for row in rows if row is not None), default=0.0)
         - min((row[3] for row in rows if row is not None), default=0.0)
@@ -458,11 +523,18 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
         "curvature_diagnostic_only": {
             "window_length_m": window_m,
             "window_is_centred": True,
-            "valid_estimates": len(curvature),
+            "valid_estimates": len(requested_curvature),
             "abs_curvature_p50_per_m": percentile(curvature_abs, 0.50),
             "abs_curvature_p95_per_m": percentile(curvature_abs, 0.95),
             "abs_curvature_max_per_m": max(curvature_abs) if curvature_abs else None,
-            "computed": quality_ok,
+            "computed": bool(requested_curvature),
+            "lap_wide_quality_gate_passed": quality_ok,
+            "scope": "eligible_contiguous_runs_only",
+        },
+        "curvature_multi_window_diagnostic_only": {
+            "windows": multi_window_curvature,
+            "interpretation": "Compare spatial-window distributions and run coverage; no steering angle or vehicle calibration is inferred.",
+            "computed_per_contiguous_run": True,
         },
         "acc_y_provisional_only": {
             "count": len(acc_y),
