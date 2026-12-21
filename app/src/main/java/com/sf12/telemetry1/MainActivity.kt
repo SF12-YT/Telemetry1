@@ -480,20 +480,20 @@ private fun Telemetry1App() {
         val driver = selectedDriver
         val lap = selectedLap
         if (telemetry.isNotEmpty() && session != null && driver != null && lap != null) {
-            val calibrationEntry = brakeCalibrationEntry
-                ?: postLoadBrakingPipeline.resolveCalibration(
-                    scope = CalibrationScopeKeyV398(
-                        driverId = driver.number.toString(),
-                        sessionId = session.key.toString(),
-                        stintId = "SESSION_ALL",
-                        coastInputsDigest = ""
-                    ),
-                    coastInputs = emptyList()
-                ) {
-                    brakeCalibration
-                }
             val sourceTelemetry = telemetry
             val cached = withContext(Dispatchers.Default) {
+                val calibrationEntry = brakeCalibrationEntry
+                    ?: postLoadBrakingPipeline.resolveCalibration(
+                        scope = CalibrationScopeKeyV398(
+                            driverId = driver.number.toString(),
+                            sessionId = session.key.toString(),
+                            stintId = "SESSION_ALL",
+                            coastInputsDigest = ""
+                        ),
+                        coastInputs = emptyList()
+                    ) {
+                        brakeCalibration
+                    }
                 postLoadBrakingPipeline.estimateLap(
                     LapTelemetryInputV398(
                         driverId = driver.number.toString(),
