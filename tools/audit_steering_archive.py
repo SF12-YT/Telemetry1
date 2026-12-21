@@ -154,30 +154,32 @@ def audit(root: dict[str, Any], max_gap_s: float = 0.5,
             finish_segment()
             continue
         assert t is not None and x is not None and y is not None and d is not None
-        if i > 0 and times[i - 1] is not None and times[i] is not None:
-            dt = times[i] - times[i - 1]  # type: ignore[operator]
-            if dt > 0:
-                dts.append(dt)
-            if dt <= 0 or dt > max_gap_s:
+        if i > 0:
+            previous_time = times[i - 1]
+            previous_x = xs[i - 1]
+            previous_y = ys[i - 1]
+            previous_distance = distances[i - 1]
+            pair_ok = all(v is not None for v in (
+                previous_time, previous_x, previous_y, previous_distance
+            ))
+            if pair_ok:
+                dt = t - previous_time  # type: ignore[operator]
+                dd = d - previous_distance  # type: ignore[operator]
+                if dt > 0:
+                    dts.append(dt)
+                if dd < -0.5:
+                    distance_regressions += 1
+                pair_ok = 0 < dt <= max_gap_s and dd >= -0.5
+                if pair_ok:
+                    positive_distance_sum += max(0.0, dd)
+                    chord = math.hypot(x - previous_x, y - previous_y)  # type: ignore[operator]
+                    valid_pairs += 1
+                    if chord <= 1e-9:
+                        duplicate_xy += 1
+                    else:
+                        chord_sum += chord
+            if not pair_ok:
                 finish_segment()
-        if i > 0 and distances[i - 1] is not None:
-            dd = d - distances[i - 1]  # type: ignore[operator]
-            if dd < -0.5:
-                distance_regressions += 1
-                finish_segment()
-            elif dd > 0:
-                positive_distance_sum += dd
-        if i > 0 and xs[i - 1] is not None and ys[i - 1] is not None:
-            dx = x - xs[i - 1]  # type: ignore[operator]
-            dy = y - ys[i - 1]  # type: ignore[operator]
-            chord = math.hypot(dx, dy)
-            valid_pairs += 1
-            if chord <= 1e-9:
-                duplicate_xy += 1
-            else:
-                chord_sum += chord
-        if current_d and d < current_d[-1]:
-            finish_segment()
         current_d.append(d)
         current_x.append(x)
         current_y.append(y)
