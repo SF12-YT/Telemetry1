@@ -1573,10 +1573,16 @@ private fun AllDriverPositionChart(
                         val visible = samples.filter { it.timestampMillis.toDouble() in xMin..xMax }
                         if (visible.size > 1) {
                             val path = Path()
-                            visible.forEachIndexed { index, point ->
+                            var previousY: Float? = null
+                            visible.forEach { point ->
                                 val x = ((point.timestampMillis.toDouble() - xMin) / (xMax - xMin).coerceAtLeast(1.0)).toFloat() * size.width
                                 val y = ((point.position - 1).toFloat() / (maxPosition - 1).toFloat()).coerceIn(0f, 1f) * (size.height - 8.dp.toPx()) + 4.dp.toPx()
-                                if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                val priorY = previousY
+                                if (priorY == null) path.moveTo(x, y) else {
+                                    path.lineTo(x, priorY)
+                                    path.lineTo(x, y)
+                                }
+                                previousY = y
                             }
                             drawPath(path, teamDotColor(entry.driver.teamColour), style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round))
                         }
