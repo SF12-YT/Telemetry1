@@ -1,6 +1,8 @@
 package com.sf12.telemetry1
 
 import android.os.Bundle
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
@@ -64,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -1314,6 +1317,18 @@ private fun RedBullSteeringWheelPanel(
         else -> b.steeringAngle?.toFloat()
     }
     val drsActive = drs in listOf(10, 12, 14)
+    val context = LocalContext.current
+    val wheelImage = remember(context) {
+        runCatching {
+            val encoded = buildString {
+                listOf("rb21_wheel_0.b64", "rb21_wheel_1.b64", "rb21_wheel_2.b64").forEach { asset ->
+                    append(context.assets.open(asset).bufferedReader().use { it.readText() })
+                }
+            }
+            val imageBytes = Base64.decode(encoded, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionHeading("STEERING WHEEL", "Red Bull · $year · ${driver.acronym}")
@@ -1336,12 +1351,16 @@ private fun RedBullSteeringWheelPanel(
                             rotationZ = recordedSteering?.coerceIn(-45f, 45f) ?: 0f
                         }
                 ) {
-                    Image(
-                        painter = painterResource(R.drawable.rb21_steering_wheel),
-                        contentDescription = "Red Bull RB21 steering wheel",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = androidx.compose.ui.layout.ContentScale.FillBounds
-                    )
+                    if (wheelImage != null) {
+                        Image(
+                            bitmap = wheelImage,
+                            contentDescription = "Red Bull RB21 steering wheel",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = androidx.compose.ui.layout.ContentScale.FillBounds
+                        )
+                    } else {
+                        Text("Uploaded steering-wheel image could not be loaded.", color = Color.White, fontSize = 10.sp)
+                    }
                     BoxWithConstraints(
                         modifier = Modifier.align(Alignment.TopStart)
                             .offset(x = maxWidth * 0.342f, y = maxHeight * 0.151f)
