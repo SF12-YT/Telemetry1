@@ -25,6 +25,11 @@ class SteeringArchiveAuditTests(unittest.TestCase):
         self.assertTrue(report["quality"]["curvature_allowed"])
         self.assertEqual(report["coverage"]["classification"], "unknown_coverage")
         self.assertFalse(report["coverage"]["full_lap_verified"])
+        full_lap = audit(telemetry(), expected_lap_length_m=5.0)
+        self.assertEqual(
+            full_lap["coverage"]["classification"], "verified_continuous_full_lap"
+        )
+        self.assertTrue(full_lap["coverage"]["full_lap_verified"])
         self.assertFalse(report["steering_estimation_enabled"])
         self.assertFalse(report["steering_calibration_enabled"])
 
@@ -32,8 +37,11 @@ class SteeringArchiveAuditTests(unittest.TestCase):
         report = audit(telemetry(xs=[0, 10, 20, 30, 40]))
         self.assertTrue(report["length_mismatch_detected"])
         self.assertEqual(report["aligned_sample_count"], 5)
+        report_with_length = audit(
+            telemetry(xs=[0, 10, 20, 30, 40]), expected_lap_length_m=5.0
+        )
         self.assertEqual(
-            report["coverage"]["classification"],
+            report_with_length["coverage"]["classification"],
             "disqualified_channel_length_mismatch",
         )
         self.assertFalse(report["quality"]["curvature_allowed"])
@@ -64,6 +72,46 @@ class SteeringArchiveAuditTests(unittest.TestCase):
             report["continuity"]["temporal_boundaries"]["non_positive_dt"], 1
         )
         self.assertFalse(report["quality"]["curvature_allowed"])
+
+
+    def test_small_edge_gaps_can_be_reported_as_edge_tolerated(self):
+        report = audit(
+            telemetry(
+                times=[0, .1, .2, .3, .4, .5],
+                xs=[.2, 10.28, 20.36, 30.44, 40.52, 50.6],
+                distances=[.02, 1.028, 2.036, 3.044, 4.052, 5.06],
+            ),
+            expected_lap_length_m=5.08,
+            edge_tolerance_m=.05,
+        )
+        self.assertEqual(
+            report["coverage"]["classification"],
+            "verified_full_lap_with_edge_tolerance",
+        )
+        self.assertTrue(report["coverage"]["full_lap_verified"])
+
+    def test_internal_gap_prevents_continuous_full_lap_verification(self):
+        distances = [i * .05 for i in range(101)]
+        times = []
+        current = 0.0
+        for i in range(101):
+            if i:
+                current += .8 if i == 50 else .01
+            times.append(current)
+        report = audit(
+            telemetry(
+                times=times,
+                xs=[d * 10 for d in distances],
+                distances=distances,
+            ),
+            expected_lap_length_m=5.0,
+        )
+        self.assertEqual(
+            report["coverage"]["classification"],
+            "non_continuous_full_lap_with_temporal_breaks",
+        )
+        self.assertFalse(report["coverage"]["full_lap_verified"])
+        self.assertTrue(report["continuity"]["internal_missing_ranges"])
 
     def test_distance_regression_is_a_data_boundary(self):
         report = audit(telemetry(distances=[0, 1, 2, 1, 2, 3]))
