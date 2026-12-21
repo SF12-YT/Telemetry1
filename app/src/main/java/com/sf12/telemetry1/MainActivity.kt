@@ -1410,14 +1410,23 @@ private fun RedBullSteeringWheelPanel(
                 // Reserve one constant diagonal-sized viewport. The rotated image and
                 // its LCD overlay move inside it; telemetry rows never trigger reflow.
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    // Reserve enough vertical space for the wheel's rotated bounding box.
+                    // The 24dp allowance keeps 12dp clear at the top and bottom at +/-90°.
+                    val rotationRadians = Math.toRadians(wheelVisualRotation.toDouble())
+                    val rotatedHeightScale = (
+                        kotlin.math.abs(kotlin.math.cos(rotationRadians)) / imageAspect +
+                            kotlin.math.abs(kotlin.math.sin(rotationRadians))
+                        ).toFloat()
+                    val wheelViewportHeight = maxWidth * rotatedHeightScale + 24.dp
                     Box(
                         modifier = Modifier.fillMaxWidth()
-                            .height(maxWidth / imageAspect * 1.02f)
+                            .height(wheelViewportHeight)
                     ) {
                         Box(
                             modifier = Modifier.fillMaxWidth(imageScale)
                                 .aspectRatio(imageAspect)
                                 .align(Alignment.Center)
+                                .offset(y = (-2).dp)
                                 .graphicsLayer {
                                     rotationZ = wheelVisualRotation
                                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin.Center
