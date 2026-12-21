@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -1525,7 +1526,8 @@ private fun BottomTelemetryDock(
         events = raceControlEvents,
         playbackTime = playbackInstant,
         driverNumber = driver?.number ?: -1,
-        currentSector = activeSector + 1
+        currentSector = activeSector + 1,
+        defaultGreen = selectedSession?.name.equals("Race", ignoreCase = true)
     )
     val sectorColour = (0..2).map { index ->
         val value = sectorValues[index]
@@ -1634,11 +1636,23 @@ private fun RaceFlagBadge(flag: String?) {
     val normalized = flag?.uppercase()?.trim()
     if (normalized !in setOf("RED", "YELLOW", "DOUBLE YELLOW", "GREEN", "CHEQUERED", "CHECKERED", "BLACK AND WHITE", "BLUE")) return
 
+    val pulseTransition = rememberInfiniteTransition(label = "yellow-flag-pulse")
+    val yellowPulseAlpha by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.58f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_600),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "yellow-flag-alpha"
+    )
+    val shouldPulse = normalized == "YELLOW" || normalized == "DOUBLE YELLOW"
     Box(
         modifier = Modifier
             .size(width = 27.dp, height = 22.dp)
             .clip(RoundedCornerShape(3.dp))
-            .background(Color(0xFF202631)),
+            .background(Color(0xFF202631))
+            .then(if (shouldPulse) Modifier.graphicsLayer { alpha = yellowPulseAlpha } else Modifier),
         contentAlignment = Alignment.Center
     ) {
         when (normalized) {
@@ -1669,7 +1683,6 @@ private fun RaceFlagBadge(flag: String?) {
         }
     }
 }
-
 private fun positionAtTimestamp(points: List<TelemetryPoint>, timestampMillis: Long): Pair<Double, Double>? {
     if (points.isEmpty()) return null
     val search = points.binarySearch { it.date.toEpochMilli().compareTo(timestampMillis) }
