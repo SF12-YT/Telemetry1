@@ -1051,7 +1051,6 @@ private fun Telemetry1App() {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 (0..2).forEach { index ->
                                     val best = sectorBenchmarks.personalBest.getOrNull(index)
-                                    val sessionBest = sectorBenchmarks.sessionBest.getOrNull(index)
                                     StatTile("SECTOR ${index + 1}", best?.let(::formatLapTime) ?: "—", Modifier.weight(1f))
                                 }
                             }
@@ -2077,7 +2076,7 @@ private fun CircuitMapPanel(
                     val center = androidx.compose.ui.geometry.Offset(px(currentX), py(currentY))
                     val radius = 5.6.dp.toPx()
                     drawCircle(
-                        followedDriver?.let(::driverDotColor) ?: teamDotColor("E53935").copy(alpha = pulseAlpha),
+                        (followedDriver?.let(::driverDotColor) ?: teamDotColor("E53935")).copy(alpha = pulseAlpha),
                         radius * pulseScale,
                         center,
                         style = Stroke(width = 1.5.dp.toPx())
