@@ -250,7 +250,9 @@ private fun Telemetry1App() {
         it.contains("PRACTICE") || it.contains("QUALIFY")
     } == true
     val selectedGridEntries = gridTelemetry.filter { gridSelection == null || it.driver.number in gridSelection.orEmpty() }
-    val activeFollowDriverNumber = followDriverNumber.takeIf { it > 0 } ?: selectedDriver?.number ?: -1
+    val activeFollowDriverNumber = selectedGridEntries.firstOrNull { it.driver.number == followDriverNumber }?.driver?.number
+        ?: selectedGridEntries.firstOrNull()?.driver?.number
+        ?: selectedDriver?.number ?: -1
     val followedGridEntry = selectedGridEntries.firstOrNull { it.driver.number == activeFollowDriverNumber }
         ?: selectedGridEntries.firstOrNull()
     val comparisonGridEntry = selectedGridEntries.firstOrNull { it.driver.number != followedGridEntry?.driver?.number }
@@ -1775,7 +1777,7 @@ private fun CircuitMapPanel(
                     Text("${gridDots.size} cars", color = TextMuted, fontSize = 9.sp, modifier = Modifier.align(Alignment.CenterVertically))
                 }
             }
-            if (showGrid && gridDrivers.isNotEmpty()) {
+            if ((showGrid || showSessionModes) && gridDrivers.isNotEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -2114,19 +2116,20 @@ private fun positionAtRelativeDistance(points: List<TelemetryPoint>, relativeDis
     if (candidates.isEmpty()) return null
     val target = relativeDistance.coerceIn(0.0, 1.0)
     val upperIndex = candidates.indexOfFirst { (it.relativeDistance ?: 0.0) >= target }
-    if (upperIndex <= 0) {
-        val point = candidates.first()
-        return point.x!! to point.y!!
-    }
     if (upperIndex < 0) {
         val point = candidates.last()
+        return point.x!! to point.y!!
+    }
+    if (upperIndex == 0) {
+        val point = candidates.first()
         return point.x!! to point.y!!
     }
     val before = candidates[upperIndex - 1]
     val after = candidates[upperIndex]
     val start = before.relativeDistance ?: return null
     val end = after.relativeDistance ?: return null
-    val fraction = ((target - start) / (end - start).takeIf { it > 0.0 }?.let { it } ?: 1.0).coerceIn(0.0, 1.0)
+    val span = (end - start).takeIf { it > 0.0 } ?: return null
+    val fraction = ((target - start) / span).coerceIn(0.0, 1.0)
     return (before.x!! + (after.x!! - before.x!!) * fraction) to
         (before.y!! + (after.y!! - before.y!!) * fraction)
 }
