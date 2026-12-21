@@ -1527,7 +1527,8 @@ private fun BottomTelemetryDock(
         playbackTime = playbackInstant,
         driverNumber = driver?.number ?: -1,
         currentSector = activeSector + 1,
-        defaultGreen = selectedSession?.name?.uppercase() in setOf("RACE", "SPRINT")
+        defaultGreen = selectedSession?.name?.uppercase() == "RACE" ||
+            selectedSession?.name?.uppercase() == "SPRINT"
     )
     val sectorColour = (0..2).map { index ->
         val value = sectorValues[index]
