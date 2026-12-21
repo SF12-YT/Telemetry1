@@ -846,6 +846,8 @@ private fun Telemetry1App() {
                 lap = selectedLap,
                 benchmarks = sectorBenchmarks,
                 raceControlEvents = raceControlEvents,
+                isRaceSession = selectedSession?.name?.uppercase() == "RACE" ||
+                    selectedSession?.name?.uppercase() == "SPRINT",
                 elapsedSeconds = run {
                     val p = playbackPosition.coerceIn(0f, telemetry.lastIndex.toFloat())
                     val lo = p.toInt()
@@ -1476,6 +1478,7 @@ private fun BottomTelemetryDock(
     lap: F1Lap?,
     benchmarks: SectorBenchmarks,
     raceControlEvents: List<RaceControlEvent>,
+    isRaceSession: Boolean,
     elapsedSeconds: Double,
     modifier: Modifier = Modifier
 ) {
@@ -1527,8 +1530,7 @@ private fun BottomTelemetryDock(
         playbackTime = playbackInstant,
         driverNumber = driver?.number ?: -1,
         currentSector = activeSector + 1,
-        defaultGreen = selectedSession?.name?.uppercase() == "RACE" ||
-            selectedSession?.name?.uppercase() == "SPRINT"
+        defaultGreen = isRaceSession
     )
     val sectorColour = (0..2).map { index ->
         val value = sectorValues[index]
