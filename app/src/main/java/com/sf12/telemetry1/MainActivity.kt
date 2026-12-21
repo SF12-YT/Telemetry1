@@ -1560,6 +1560,7 @@ private fun AllDriverPositionChart(
                 val xMin = if (viewMode == GraphViewMode.STILL) minTime.toDouble()
                     else ((playheadTimeMillis ?: minTime).toDouble() - windowSpan / 2).coerceIn(minTime.toDouble(), maxTime.toDouble() - windowSpan)
                 val xMax = if (viewMode == GraphViewMode.STILL) maxTime.toDouble() else xMin + windowSpan
+                val maxPosition = dated.flatMap { it.second }.maxOfOrNull { it.position }?.coerceAtLeast(2) ?: 20
                 Canvas(Modifier.fillMaxWidth().height(190.dp)) {
                     for (line in 0..4) {
                         val y = size.height * line / 4f
@@ -1571,7 +1572,6 @@ private fun AllDriverPositionChart(
                             val path = Path()
                             visible.forEachIndexed { index, point ->
                                 val x = ((point.date.toEpochMilli().toDouble() - xMin) / (xMax - xMin).coerceAtLeast(1.0)).toFloat() * size.width
-                                val maxPosition = dated.flatMap { it.second }.maxOfOrNull { it.position }?.coerceAtLeast(2) ?: 20
                                 val y = ((point.position - 1).toFloat() / (maxPosition - 1).toFloat()).coerceIn(0f, 1f) * (size.height - 8.dp.toPx()) + 4.dp.toPx()
                                 if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                             }
