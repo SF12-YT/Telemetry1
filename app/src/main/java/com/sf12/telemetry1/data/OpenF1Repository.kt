@@ -467,7 +467,7 @@ class TelemetryRepository {
         if (session.year < 2023) return emptyList()
 
         val expectedMeeting = normaliseMeetingName(meeting.name)
-        val meetingRows = JSONArray(fetchText("https://api.openf1.org/v1/meetings?year=\${session.year}"))
+        val meetingRows = JSONArray(fetchText("https://api.openf1.org/v1/meetings?year=${session.year}"))
         val apiMeetingKey = (0 until meetingRows.length()).mapNotNull { index ->
             val row = meetingRows.optJSONObject(index) ?: return@mapNotNull null
             val name = normaliseMeetingName(row.optString("meeting_name", ""))
