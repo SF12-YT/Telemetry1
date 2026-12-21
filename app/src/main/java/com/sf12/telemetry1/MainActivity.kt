@@ -1424,7 +1424,7 @@ private fun RedBullSteeringWheelPanel(
                             if (wheelImage != null) {
                                 Image(
                                     bitmap = wheelImage,
-                                    contentDescription = "Red Bull RB21 steering wheel",
+                                    contentDescription = "2022 Red Bull steering wheel",
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = androidx.compose.ui.layout.ContentScale.Fit
                                 )
