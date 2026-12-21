@@ -51,7 +51,8 @@ jobs:
             file="/tmp/steering-audit/${year}-${driver}-lap${lap}-pb.json"
             curl --fail --location --silent --show-error "$url" --output "$file"
             echo "===== ${year} ${circuit} ${driver} lap ${lap}; expected ${length} m ====="
-            report="/tmp/steering-audit/${year}-${driver}-lap${lap}-pb-report.json"
+            circuit_slug="$(printf '%s' "$circuit" | tr '[:upper:]' '[:lower:]' | tr ' ' '-')"
+            report="/tmp/steering-audit/${year}-${circuit_slug}-${driver}-lap${lap}-pb-report.json"
             python tools/audit_steering_archive.py "$file" --year "$year" --session "Qualifying" --driver "$driver" --lap "$lap" --expected-lap-length-m "$length" > "$report"
             python -c 'import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps({"samples":r["sample_count"],"aligned":r["aligned_sample_count"],"valid":r["valid_geometry_sample_count"],"xy_ratio":r["geometry"]["xy_to_distance_ratio"],"median_dt_s":r["sampling"]["median_dt_s"],"p95_dt_s":r["sampling"]["p95_dt_s"],"max_dt_s":r["sampling"]["max_dt_s"],"coverage_fraction":r["continuity"]["coverage_fraction"],"leading_missing_m":r["continuity"]["leading_missing_range"],"internal_missing_ranges":r["continuity"]["internal_missing_ranges"],"trailing_missing_m":r["continuity"]["trailing_missing_range"],"temporal_boundaries":r["continuity"]["temporal_boundaries"],"data_boundaries":r["continuity"]["data_boundaries"],"classification":r["coverage"]["classification"],"full_lap_verified":r["coverage"]["full_lap_verified"],"curvature_windows":r["curvature_multi_window_diagnostic_only"]["windows"]},sort_keys=True))' "$report"
           done <<'PB_LAPS'
