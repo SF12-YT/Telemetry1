@@ -628,11 +628,14 @@ private fun Telemetry1App() {
                     radioPrepared = false
                     try { radioPlayer.reset() } catch (_: Exception) { }
                 }
-            } else if (radioPrepared && !radioPlayer.isPlaying) {
-                try { radioPlayer.start() } catch (_: Exception) { }
             }
         }
         previousRadioPlaybackTime = currentTime
+        // Resume a clip that was paused, or finished preparing while playback
+        // was paused, even when the telemetry sample itself has not advanced.
+        if (isPlaying && radioPrepared && !radioPlayer.isPlaying) {
+            try { radioPlayer.start() } catch (_: Exception) { }
+        }
         if (radioPrepared && radioPlayer.isPlaying) {
             try { radioPlayer.playbackParams = PlaybackParams().setSpeed(playbackSpeed.coerceIn(0.5f, 4f)) } catch (_: Exception) { }
         }
