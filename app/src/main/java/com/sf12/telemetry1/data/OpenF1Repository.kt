@@ -56,10 +56,12 @@ fun activeRaceControlFlag(
     events: List<RaceControlEvent>,
     playbackTime: Instant,
     driverNumber: Int,
-    currentSector: Int
+    currentSector: Int,
+    defaultGreen: Boolean = false
 ): RaceControlEvent? {
     data class ScopeKey(val scope: String, val sector: Int? = null, val driver: Int? = null)
     val states = LinkedHashMap<ScopeKey, RaceControlEvent>()
+    val blueNotifications = ArrayList<RaceControlEvent>()
     for (event in events.asSequence().filter { !it.date.isAfter(playbackTime) }.sortedBy { it.date }) {
         val scope = event.scope.trim().uppercase()
         val key = when (scope) {
@@ -67,6 +69,10 @@ fun activeRaceControlFlag(
             "SECTOR" -> ScopeKey("SECTOR", sector = event.sector)
             "DRIVER" -> ScopeKey("DRIVER", driver = event.driverNumber)
             else -> continue
+        }
+        if (event.flag.equals("BLUE", ignoreCase = true)) {
+            if (scope == "DRIVER" && event.driverNumber != null) blueNotifications += event
+            continue
         }
         if (event.flag.equals("CLEAR", ignoreCase = true)) {
             when (scope) {
@@ -82,12 +88,18 @@ fun activeRaceControlFlag(
             states[key] = event
         }
     }
+
+    // Blue flags are driver-specific notifications, not indefinitely persistent states.
+    val blueForDriver = blueNotifications.lastOrNull {
+        it.driverNumber == driverNumber &&
+            java.time.Duration.between(it.date, playbackTime).seconds in 0..BLUE_FLAG_VISIBLE_SECONDS
+    }
+
     fun priority(flag: String): Int = when (flag.uppercase()) {
         "RED" -> 100
         "DOUBLE YELLOW" -> 90
         "YELLOW" -> 80
         "BLACK AND WHITE" -> 70
-        "BLUE" -> 60
         "CHEQUERED", "CHECKERED" -> 110
         "GREEN" -> 10
         else -> 0
@@ -100,12 +112,25 @@ fun activeRaceControlFlag(
             else -> false
         }
     }
-    return applicable.maxWithOrNull(
+    val highestPriority = applicable.maxWithOrNull(
         compareBy<RaceControlEvent> { priority(it.flag) }
-            .thenBy { when (it.scope) { "DRIVER" -> 3; "SECTOR" -> 2; else -> 1 } }
+            .thenBy { when (it.scope.uppercase()) { "DRIVER" -> 3; "SECTOR" -> 2; else -> 1 } }
             .thenBy { it.date }
     )
+    if (highestPriority != null && priority(highestPriority.flag) > 0) return highestPriority
+    if (blueForDriver != null) return blueForDriver
+    return if (defaultGreen) RaceControlEvent(
+        date = playbackTime,
+        flag = "GREEN",
+        scope = "TRACK",
+        sector = null,
+        driverNumber = null,
+        category = "Default",
+        message = "Green flag (default while race is active)"
+    ) else highestPriority
 }
+
+private const val BLUE_FLAG_VISIBLE_SECONDS = 15L
 
 data class F1Session(
     val key: Int,
@@ -373,24 +398,52 @@ class TelemetryRepository {
             for (i in 0 until rows.length()) {
                 val row = rows.optJSONObject(i) ?: continue
                 val date = row.text("date")?.let(::parseInstant) ?: continue
-                val flag = row.text("flag").orEmpty().uppercase()
-                val scope = row.text("scope").orEmpty().uppercase()
-                if (flag.isBlank() || scope !in setOf("TRACK", "SECTOR", "DRIVER")) continue
+                val rawFlag = row.text("flag").orEmpty().uppercase().trim()
+                val category = row.text("category").orEmpty().trim()
+                val message = row.text("message").orEmpty().trim()
+                val rawScope = row.text("scope").orEmpty().uppercase().trim()
+                val inferredFlag = inferRaceControlFlag(rawFlag, category, message) ?: continue
+                val scope = rawScope.takeIf { it in setOf("TRACK", "SECTOR", "DRIVER") }
+                    ?: if (inferredFlag == "YELLOW" && isSafetyCarMessage(category, message)) "TRACK" else continue
                 val driver = row.optInt("driver_number", -1).takeIf { it > 0 }
                 val sector = row.optInt("sector", -1).takeIf { it in 1..3 }
+                if (scope == "DRIVER" && driver == null) continue
+                if (scope == "SECTOR" && sector == null) continue
                 add(
                     RaceControlEvent(
                         date = date,
-                        flag = flag,
+                        flag = inferredFlag,
                         scope = scope,
                         sector = sector,
                         driverNumber = driver,
-                        category = row.text("category").orEmpty(),
-                        message = row.text("message").orEmpty()
+                        category = category,
+                        message = message
                     )
                 )
             }
         }.sortedBy { it.date }
+    }
+
+    private fun isSafetyCarMessage(category: String, message: String): Boolean {
+        val text = "$category $message".uppercase()
+        return "SAFETY CAR" in text || Regex("\\bVSC\\b").containsMatchIn(text)
+    }
+
+    private fun inferRaceControlFlag(flag: String, category: String, message: String): String? {
+        if (flag.isNotBlank()) return flag
+        val text = "$category $message".uppercase()
+        return when {
+            "VIRTUAL SAFETY CAR" in text || Regex("\\bVSC\\b").containsMatchIn(text) -> "YELLOW"
+            "SAFETY CAR" in text -> "YELLOW"
+            "CHEQUERED" in text || "CHECKERED" in text -> "CHEQUERED"
+            "BLACK AND WHITE" in text -> "BLACK AND WHITE"
+            "DOUBLE YELLOW" in text -> "DOUBLE YELLOW"
+            "YELLOW FLAG" in text -> "YELLOW"
+            "RED FLAG" in text -> "RED"
+            "BLUE FLAG" in text -> "BLUE"
+            "GREEN FLAG" in text || "TRACK CLEAR" in text -> "GREEN"
+            else -> null
+        }
     }
 
     private fun normaliseMeetingName(value: String): String =
