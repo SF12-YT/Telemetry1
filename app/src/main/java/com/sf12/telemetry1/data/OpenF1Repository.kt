@@ -107,7 +107,10 @@ fun activeRaceControlFlag(
     val applicable = states.values.filter { event ->
         when (event.scope.uppercase()) {
             "TRACK" -> true
-            "SECTOR" -> event.sector == currentSector
+            // OpenF1's sector field is a marshal-sector ID (e.g. 7, 8, 9),
+            // not the lap timing sector (1, 2, 3). Until marshal-sector geometry
+            // is mapped to car position, show any active marshal-sector caution.
+            "SECTOR" -> true
             "DRIVER" -> event.driverNumber == driverNumber
             else -> false
         }
@@ -374,27 +377,41 @@ class TelemetryRepository {
         if (session.year < 2023) return emptyList()
 
         val sessionName = session.name.trim()
-        val sessionsUrl = "https://api.openf1.org/v1/sessions?year=${session.year}&session_name=${URLEncoder.encode(sessionName, StandardCharsets.UTF_8.name())}"
-        val sessionRows = JSONArray(fetchText(sessionsUrl))
         val expectedMeeting = normaliseMeetingName(meeting.name)
-        val match = buildList {
+
+        // OpenF1 /sessions rows expose meeting_key, not meeting_name.
+        // Resolve the meeting name through /meetings first, then select its session by key.
+        val meetingsUrl = "https://api.openf1.org/v1/meetings?year=${session.year}"
+        val meetingRows = JSONArray(fetchText(meetingsUrl))
+        var apiMeetingKey: Int? = null
+        for (i in 0 until meetingRows.length()) {
+            val row = meetingRows.optJSONObject(i) ?: continue
+            val apiMeetingName = normaliseMeetingName(row.optString("meeting_name", ""))
+            if (apiMeetingName.isBlank() ||
+                !(apiMeetingName == expectedMeeting ||
+                    apiMeetingName.contains(expectedMeeting) ||
+                    expectedMeeting.contains(apiMeetingName))
+            ) continue
+            val key = row.optInt("meeting_key", -1)
+            if (key > 0) {
+                apiMeetingKey = key
+                break
+            }
+        }
+        val resolvedMeetingKey = apiMeetingKey ?: return emptyList()
+
+        val sessionsUrl = "https://api.openf1.org/v1/sessions?meeting_key=${resolvedMeetingKey}&session_name=${URLEncoder.encode(sessionName, StandardCharsets.UTF_8.name())}"
+        val sessionRows = JSONArray(fetchText(sessionsUrl))
+        val sessionKey = buildList {
             for (i in 0 until sessionRows.length()) {
                 val row = sessionRows.optJSONObject(i) ?: continue
-                val apiMeeting = row.optString("meeting_name", "")
-                val apiSession = row.optString("session_name", "")
-                val apiMeetingNormalised = normaliseMeetingName(apiMeeting)
-                if (apiMeetingNormalised.isBlank() ||
-                    !(apiMeetingNormalised == expectedMeeting ||
-                        apiMeetingNormalised.contains(expectedMeeting) ||
-                        expectedMeeting.contains(apiMeetingNormalised)) ||
-                    !apiSession.equals(sessionName, ignoreCase = true)
-                ) continue
+                if (!row.optString("session_name", "").equals(sessionName, ignoreCase = true)) continue
                 val key = row.optInt("session_key", -1)
-                if (key > 0) add(OpenF1SessionMatch(key, apiMeeting, apiSession))
+                if (key > 0) add(key)
             }
         }.firstOrNull() ?: return emptyList()
 
-        val eventsUrl = "https://api.openf1.org/v1/race_control?session_key=${match.sessionKey}"
+        val eventsUrl = "https://api.openf1.org/v1/race_control?session_key=${sessionKey}"
         val rows = JSONArray(fetchText(eventsUrl))
         return buildList {
             for (i in 0 until rows.length()) {
