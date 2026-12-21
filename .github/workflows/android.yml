@@ -29,6 +29,9 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Run steering archive audit regression tests
+        run: python -m unittest discover -s tools -p 'test_*.py'
+
       - name: Audit archived steering telemetry (diagnostic only)
         run: |
           python -m py_compile tools/audit_steering_archive.py
