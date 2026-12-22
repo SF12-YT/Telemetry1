@@ -1328,6 +1328,41 @@ private fun WheelDisplayCell(
     }
 }
 
+@Composable
+private fun RedBullRevLights(rpm: Int, lapPeakRpm: Int, modifier: Modifier = Modifier) {
+    val peak = lapPeakRpm.coerceAtLeast(1)
+    val greenOn = rpm >= (peak * 0.78f).roundToInt()
+    val redOn = rpm >= (peak * 0.87f).roundToInt()
+    val blueOn = rpm >= (peak * 0.94f).roundToInt()
+    val green = Color(0xFF35E879)
+    val red = Color(0xFFFF3038)
+    val blue = Color(0xFF278CFF)
+
+    Canvas(modifier = modifier) {
+        val radius = size.height * 0.25f
+        val step = size.width / 15f
+        repeat(15) { index ->
+            val activeColor = when (index) {
+                in 0..4 -> if (greenOn) green else Color(0xFF777777)
+                in 5..9 -> if (redOn) red else Color(0xFF777777)
+                else -> if (blueOn) blue else Color(0xFF777777)
+            }
+            val center = androidx.compose.ui.geometry.Offset(
+                x = step * (index + 0.5f),
+                y = size.height / 2f
+            )
+            if ((index < 5 && greenOn) || (index in 5..9 && redOn) || (index >= 10 && blueOn)) {
+                drawCircle(
+                    color = activeColor.copy(alpha = 0.42f),
+                    radius = radius * 1.8f,
+                    center = center
+                )
+            }
+            drawCircle(color = activeColor, radius = radius, center = center)
+        }
+    }
+}
+
 private fun wheelSectorTime(seconds: Double?): String =
     seconds?.takeIf { it.isFinite() && it > 0.0 }
         ?.let { String.format(Locale.US, "%.3f", it) }
@@ -1372,6 +1407,7 @@ private fun RedBullSteeringWheelPanel(
     val b = points[upper]
     val speed = a.speed + (b.speed - a.speed) * fraction
     val rpm = (a.rpm + (b.rpm - a.rpm) * fraction).roundToInt()
+    val lapPeakRpm = remember(points) { points.maxOfOrNull { it.rpm } ?: rpm }
     val interpolatedTimeMillis = a.date.toEpochMilli() +
         ((b.date.toEpochMilli() - a.date.toEpochMilli()) * fraction).toLong()
     val lapElapsedSeconds = (
@@ -1441,6 +1477,17 @@ private fun RedBullSteeringWheelPanel(
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                                     filterQuality = FilterQuality.High
+                                )
+                                RedBullRevLights(
+                                    rpm = rpm,
+                                    lapPeakRpm = lapPeakRpm,
+                                    modifier = Modifier
+                                        .offset(
+                                            x = maxWidth * (0.368f),
+                                            y = maxHeight * (0.064f)
+                                        )
+                                        .width(maxWidth * 0.212f)
+                                        .height(maxHeight * 0.043f)
                                 )
                             } else {
                                 Text(
