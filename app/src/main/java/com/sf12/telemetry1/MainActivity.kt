@@ -1720,8 +1720,7 @@ private fun RedBullSteeringWheelPanel(
             }
         }
         Text(
-            if (isFerrari) "FERRARI WHEEL · PRE-2024 PLACEHOLDER · LIVE STEERING TELEMETRY"
-            else "RB21 WHEEL · 15-FIELD DISPLAY · FIXED LAYOUT DURING ROTATION",
+            "LIVE STEERING TELEMETRY · FIXED LAYOUT DURING ROTATION",
             color = Color(0xFF8DADE0),
             fontSize = 8.sp,
             fontWeight = FontWeight.Bold,
