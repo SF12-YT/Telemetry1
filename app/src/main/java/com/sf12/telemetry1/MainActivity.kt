@@ -1341,7 +1341,7 @@ private fun RedBullRevLights(rpm: Int, lapPeakRpm: Int, modifier: Modifier = Mod
     val blue = Color(0xFF278CFF)
 
     Canvas(modifier = modifier) {
-        val radius = size.height * 0.25f
+        val radius = size.height * 0.17f
         val step = size.width / 15f
         repeat(15) { index ->
             val isActive = when (index) {
@@ -1492,10 +1492,10 @@ private fun RedBullSteeringWheelPanel(
                                     lapPeakRpm = lapPeakRpm,
                                     modifier = Modifier
                                         .offset(
-                                            x = wheelImageWidth * 0.368f,
-                                            y = wheelImageHeight * 0.064f
+                                            x = wheelImageWidth * 0.389f,
+                                            y = wheelImageHeight * 0.0683f
                                         )
-                                        .width(wheelImageWidth * 0.212f)
+                                        .width(wheelImageWidth * 0.222f)
                                         .height(wheelImageHeight * 0.043f)
                                 )
                             } else {
