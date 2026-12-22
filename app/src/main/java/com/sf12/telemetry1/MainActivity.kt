@@ -1127,7 +1127,16 @@ private fun Telemetry1App() {
                     }
                     AppPage.RACE_CONTROL -> Unit
                     AppPage.STEERING_WHEEL -> item {
-                        RedBullSteeringWheelPanel(telemetry, playbackPosition, selectedDriver, selectedLap, selectedYear)
+                        RedBullSteeringWheelPanel(
+                            points = telemetry,
+                            position = playbackPosition,
+                            driver = selectedDriver,
+                            lap = selectedLap,
+                            year = selectedYear,
+                            raceControlEvents = raceControlEvents,
+                            isRaceSession = selectedSession?.name?.uppercase() == "RACE" ||
+                                selectedSession?.name?.uppercase() == "SPRINT"
+                        )
                     }
                 }
             }
@@ -1387,7 +1396,9 @@ private fun RedBullSteeringWheelPanel(
     position: Float,
     driver: F1Driver?,
     lap: F1Lap?,
-    year: Int
+    year: Int,
+    raceControlEvents: List<RaceControlEvent>,
+    isRaceSession: Boolean
 ) {
     if (driver?.teamName?.contains("Red Bull", ignoreCase = true) != true) {
         Card(
@@ -1420,6 +1431,20 @@ private fun RedBullSteeringWheelPanel(
     val lapElapsedSeconds = (
         interpolatedTimeMillis - points.first().date.toEpochMilli()
     ).coerceAtLeast(0L) / 1000.0
+    val sector1End = lap?.sector1 ?: 0.0
+    val sector2End = sector1End + (lap?.sector2 ?: 0.0)
+    val activeSector = when {
+        lapElapsedSeconds < sector1End -> 1
+        lapElapsedSeconds < sector2End -> 2
+        else -> 3
+    }
+    val wheelRaceFlag = activeRaceControlFlag(
+        events = raceControlEvents,
+        playbackTime = Instant.ofEpochMilli(interpolatedTimeMillis),
+        driverNumber = driver.number,
+        currentSector = activeSector,
+        defaultGreen = isRaceSession
+    )
     val gear = if (fraction < 0.5f) a.gear else b.gear
     val drs = if (fraction < 0.5f) a.drs else b.drs
     val recordedSteering = when {
@@ -1497,6 +1522,10 @@ private fun RedBullSteeringWheelPanel(
                                         )
                                         .width(wheelImageWidth * 0.222f)
                                         .height(wheelImageHeight * 0.043f)
+                                )
+                                RedBullRaceControlLeds(
+                                    flag = wheelRaceFlag?.flag,
+                                    modifier = Modifier.fillMaxSize()
                                 )
                             } else {
                                 Text(
@@ -2747,6 +2776,52 @@ private fun BottomTelemetryDock(
                 Text("S2  ${sectorLabel[1]}", color = sectorColour[1], fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 Text("S3  ${sectorLabel[2]}", color = sectorColour[2], fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 Text(lap?.let { formatLapTime(it.durationSeconds) } ?: "—", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RedBullRaceControlLeds(flag: String?, modifier: Modifier = Modifier) {
+    val normalized = flag?.uppercase()?.trim()
+    val supported = normalized in setOf("RED", "YELLOW", "DOUBLE YELLOW", "BLUE", "SC", "VSC")
+    if (!supported) return
+
+    val pulseTransition = rememberInfiniteTransition(label = "wheel-race-flag-pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.58f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_600),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "wheel-race-flag-alpha"
+    )
+    val isYellowWarning = normalized in setOf("YELLOW", "DOUBLE YELLOW", "SC", "VSC")
+    val ledColour = when (normalized) {
+        "RED" -> Color(0xFFD92D20)
+        "BLUE" -> Color(0xFF2563EB)
+        else -> Color(0xFFFACC15)
+    }
+
+    // Coordinates are measured against the 1914 × 842 steering-wheel artwork.
+    // Three physical indicator apertures sit vertically on each side of the LCD.
+    Canvas(modifier = modifier.graphicsLayer {
+        alpha = if (isYellowWarning) pulseAlpha else 1f
+    }) {
+        val radius = size.height * 0.0085f
+        val xPositions = listOf(669f / 1914f, 1148f / 1914f)
+        val yPositions = listOf(110f / 842f, 138f / 842f, 165f / 842f)
+        xPositions.forEachIndexed { side, x ->
+            yPositions.forEachIndexed { row, y ->
+                val colour = if (normalized == "DOUBLE YELLOW") {
+                    if ((side + row) % 2 == 0) Color(0xFFFFD84D) else Color(0xFFE8B923)
+                } else ledColour
+                val center = androidx.compose.ui.geometry.Offset(size.width * x, size.height * y)
+                drawCircle(Color(0xFF17191D), radius * 1.42f, center)
+                drawCircle(colour, radius, center)
+                drawCircle(Color.White.copy(alpha = 0.16f), radius * 0.28f,
+                    androidx.compose.ui.geometry.Offset(center.x - radius * 0.25f, center.y - radius * 0.25f))
             }
         }
     }
