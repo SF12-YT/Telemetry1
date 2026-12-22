@@ -1331,8 +1331,9 @@ private fun WheelDisplayCell(
 @Composable
 private fun RedBullRevLights(rpm: Int, lapPeakRpm: Int, modifier: Modifier = Modifier) {
     val peak = lapPeakRpm.coerceAtLeast(1)
-    val greenOn = rpm >= (peak * 0.78f).roundToInt()
-    val redOn = rpm >= (peak * 0.87f).roundToInt()
+    // The three five-LED banks are mutually exclusive: only one colour is active at a time.
+    val greenOn = rpm >= (peak * 0.78f).roundToInt() && rpm < (peak * 0.87f).roundToInt()
+    val redOn = rpm >= (peak * 0.87f).roundToInt() && rpm < (peak * 0.94f).roundToInt()
     val blueOn = rpm >= (peak * 0.94f).roundToInt()
     val green = Color(0xFF35E879)
     val red = Color(0xFFFF3038)
