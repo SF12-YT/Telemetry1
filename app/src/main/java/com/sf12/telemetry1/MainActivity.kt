@@ -1416,7 +1416,7 @@ private fun RedBullSteeringWheelPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val imageAspect = 1914f / 842f
-                val imageScale = 0.36f
+                val imageScale = 0.60f
                 // Keep the viewport a fixed square-plus-margin at every steering angle.
                 // This reserves the full 90° rotated width once, without angle-driven reflow.
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
