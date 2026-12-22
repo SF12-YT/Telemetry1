@@ -1456,6 +1456,8 @@ private fun RedBullSteeringWheelPanel(
                 // Keep the viewport a fixed square-plus-margin at every steering angle.
                 // This reserves the full 90° rotated width once, without angle-driven reflow.
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val wheelImageWidth = maxWidth * imageScale
+                    val wheelImageHeight = wheelImageWidth / imageAspect
                     val wheelViewportHeight = maxWidth * imageScale + 16.dp
                     Box(
                         modifier = Modifier.fillMaxWidth()
@@ -1483,11 +1485,11 @@ private fun RedBullSteeringWheelPanel(
                                     lapPeakRpm = lapPeakRpm,
                                     modifier = Modifier
                                         .offset(
-                                            x = maxWidth * (0.368f),
-                                            y = maxHeight * (0.064f)
+                                            x = wheelImageWidth * 0.368f,
+                                            y = wheelImageHeight * 0.064f
                                         )
-                                        .width(maxWidth * 0.212f)
-                                        .height(maxHeight * 0.043f)
+                                        .width(wheelImageWidth * 0.212f)
+                                        .height(wheelImageHeight * 0.043f)
                                 )
                             } else {
                                 Text(
