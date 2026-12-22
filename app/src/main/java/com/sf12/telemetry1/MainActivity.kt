@@ -2,7 +2,6 @@ package com.sf12.telemetry1
 
 import android.os.Bundle
 import android.graphics.BitmapFactory
-import android.util.Base64
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
@@ -1398,9 +1397,8 @@ private fun RedBullSteeringWheelPanel(
     val context = LocalContext.current
     val wheelImage = remember(context) {
         runCatching {
-            context.assets.open("rb21_wheel.b64").bufferedReader().use { reader ->
-                val imageBytes = Base64.decode(reader.readText(), Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)?.asImageBitmap()
+            context.assets.open("RED-BULL-SW.png").use { input ->
+                BitmapFactory.decodeStream(input)?.asImageBitmap()
             }
         }.getOrNull()
     }
