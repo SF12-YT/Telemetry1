@@ -2810,8 +2810,8 @@ private fun RedBullRaceControlLeds(flag: String?, modifier: Modifier = Modifier)
         alpha = if (isYellowWarning) pulseAlpha else 1f
     }) {
         val radius = size.height * 0.0085f
-        val xPositions = listOf(669f / 1914f, 1148f / 1914f)
-        val yPositions = listOf(110f / 842f, 138f / 842f, 165f / 842f)
+        val xPositions = listOf(704f / 1914f, 1209f / 1914f)
+        val yPositions = listOf(117f / 842f, 145f / 842f, 173f / 842f)
         xPositions.forEachIndexed { side, x ->
             yPositions.forEachIndexed { row, y ->
                 val colour = if (normalized == "DOUBLE YELLOW") {
