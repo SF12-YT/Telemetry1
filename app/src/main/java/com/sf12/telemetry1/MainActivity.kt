@@ -1548,7 +1548,7 @@ private fun RedBullSteeringWheelPanel(
                                                 "BB",
                                                 "--.-%",
                                                 Modifier.weight(1f),
-                                                valueSize = 3.5f
+                                                valueSize = 5.4f
                                             )
                                             WheelDisplayCell(
                                                 "",
