@@ -1317,8 +1317,8 @@ private fun WheelDisplayCell(
             Text(
                 label,
                 color = labelColor,
-                fontSize = if (label.length <= 3) 5.0.sp else 4.2.sp,
-                lineHeight = if (label.length <= 3) 4.8.sp else 4.0.sp,
+                fontSize = if (label.length <= 3) 3.8.sp else 3.2.sp,
+                lineHeight = if (label.length <= 3) 3.7.sp else 3.1.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 softWrap = false
@@ -2797,7 +2797,7 @@ private fun RedBullRaceControlLeds(flag: String?, modifier: Modifier = Modifier)
         ),
         label = "wheel-race-flag-alpha"
     )
-    val isYellowWarning = normalized in setOf("YELLOW", "DOUBLE YELLOW", "SC", "VSC")
+    val isYellowWarning = normalized in setOf("YELLOW", "DOUBLE YELLOW")
     val ledColour = when (normalized) {
         "RED" -> Color(0xFFD92D20)
         "BLUE" -> Color(0xFF2563EB)
@@ -2810,7 +2810,7 @@ private fun RedBullRaceControlLeds(flag: String?, modifier: Modifier = Modifier)
         alpha = if (isYellowWarning) pulseAlpha else 1f
     }) {
         val radius = size.height * 0.0085f
-        val xPositions = listOf(669f / 1914f, 1148f / 1914f)
+        val xPositions = listOf(669f / 1914f, 1245f / 1914f)
         val yPositions = listOf(110f / 842f, 138f / 842f, 165f / 842f)
         xPositions.forEachIndexed { side, x ->
             yPositions.forEachIndexed { row, y ->
@@ -2843,7 +2843,7 @@ private fun RaceFlagBadge(flag: String?, vscEnding: Boolean = false) {
         label = "yellow-flag-alpha"
     )
     val isSafetyCar = normalized == "SC" || normalized == "VSC"
-    val shouldPulse = normalized == "YELLOW" || normalized == "DOUBLE YELLOW" || isSafetyCar
+    val shouldPulse = normalized == "YELLOW" || normalized == "DOUBLE YELLOW"
     Box(
         modifier = Modifier
             .size(width = if (isSafetyCar) 36.dp else 27.dp, height = 22.dp)
