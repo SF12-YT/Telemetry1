@@ -1331,9 +1331,10 @@ private fun WheelDisplayCell(
 @Composable
 private fun RedBullRevLights(rpm: Int, lapPeakRpm: Int, modifier: Modifier = Modifier) {
     val peak = lapPeakRpm.coerceAtLeast(1)
-    // The three five-LED banks are mutually exclusive: only one colour is active at a time.
-    val greenOn = rpm >= (peak * 0.78f).roundToInt() && rpm < (peak * 0.87f).roundToInt()
-    val redOn = rpm >= (peak * 0.87f).roundToInt() && rpm < (peak * 0.94f).roundToInt()
+    // The left bank is reserved for ERS (not inferred from RPM).
+    // Red and blue are cumulative RPM thresholds, so both banks stay lit at shift threshold.
+    val ersOn = false // ERS deployment is not present in the current telemetry feed.
+    val redOn = rpm >= (peak * 0.87f).roundToInt()
     val blueOn = rpm >= (peak * 0.94f).roundToInt()
     val green = Color(0xFF35E879)
     val red = Color(0xFFFF3038)
@@ -1343,8 +1344,13 @@ private fun RedBullRevLights(rpm: Int, lapPeakRpm: Int, modifier: Modifier = Mod
         val radius = size.height * 0.25f
         val step = size.width / 15f
         repeat(15) { index ->
+            val isActive = when (index) {
+                in 0..4 -> ersOn
+                in 5..9 -> redOn
+                else -> blueOn
+            }
             val activeColor = when (index) {
-                in 0..4 -> if (greenOn) green else Color(0xFF777777)
+                in 0..4 -> if (ersOn) green else Color(0xFF777777)
                 in 5..9 -> if (redOn) red else Color(0xFF777777)
                 else -> if (blueOn) blue else Color(0xFF777777)
             }
@@ -1352,7 +1358,7 @@ private fun RedBullRevLights(rpm: Int, lapPeakRpm: Int, modifier: Modifier = Mod
                 x = step * (index + 0.5f),
                 y = size.height / 2f
             )
-            if ((index < 5 && greenOn) || (index in 5..9 && redOn) || (index >= 10 && blueOn)) {
+            if (isActive) {
                 drawCircle(
                     color = activeColor.copy(alpha = 0.42f),
                     radius = radius * 1.8f,
