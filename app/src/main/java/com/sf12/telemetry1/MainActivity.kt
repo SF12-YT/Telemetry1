@@ -1292,7 +1292,7 @@ private fun WheelDisplayCell(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
-    valueSize: Float = 5.5f,
+    valueSize: Float = 6.5f,
     valueColor: Color = Color(0xFFF1F3F5),
     labelColor: Color = Color(0xFFB9C2CC),
     boldValue: Boolean = true
@@ -1308,8 +1308,7 @@ private fun WheelDisplayCell(
             Text(
                 label,
                 color = labelColor,
-                fontSize = 4.2.sp,
-                lineHeight = 4.0.sp,
+                fontSize = if (label.length <= 3) 5.0.sp else 4.2.sp,\n                lineHeight = if (label.length <= 3) 4.8.sp else 4.0.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 softWrap = false
@@ -1416,11 +1415,11 @@ private fun RedBullSteeringWheelPanel(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val imageAspect = 1914f / 842f
-                val imageScale = 0.78f
+                val imageScale = 0.36f
                 // Keep the viewport a fixed square-plus-margin at every steering angle.
                 // This reserves the full 90° rotated width once, without angle-driven reflow.
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val wheelViewportHeight = maxWidth * imageScale + 24.dp
+                    val wheelViewportHeight = maxWidth * imageScale + 16.dp
                     Box(
                         modifier = Modifier.fillMaxWidth()
                             .height(wheelViewportHeight)
@@ -1452,7 +1451,7 @@ private fun RedBullSteeringWheelPanel(
 
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 Column(
-                                    // Match the actual pale LCD panel in rb21_wheel.b64:
+                                    // Match the actual pale LCD panel in RED-BULL-SW.png:
                                     // source image 1914x842, panel bounds x=766..1147, y=116..343.
                                     modifier = Modifier.offset(
                                         x = maxWidth * (766f / 1914f),
@@ -1466,24 +1465,15 @@ private fun RedBullSteeringWheelPanel(
                                 ) {
                                     Row(modifier = Modifier.weight(0.27f)) {
                                         WheelDisplayCell(
-                                            "S1",
-                                            wheelSectorTime(lap?.sector1),
-                                            Modifier.weight(1f),
-                                            valueSize = 4.5f,
+                                            "",\n                                            wheelSectorTime(lap?.sector1),\n                                            Modifier.weight(1f),\n                                            valueSize = 6.2f,
                                             valueColor = Color(0xFFDAE7F4)
                                         )
                                         WheelDisplayCell(
-                                            "RPM",
-                                            rpm.toString(),
-                                            Modifier.weight(1f),
-                                            valueSize = 3.5f,
+                                            "",\n                                            rpm.toString(),\n                                            Modifier.weight(1f),\n                                            valueSize = 6.2f,
                                             valueColor = Color(0xFFFFD08A)
                                         )
                                         WheelDisplayCell(
-                                            "S2",
-                                            wheelSectorTime(lap?.sector2),
-                                            Modifier.weight(1f),
-                                            valueSize = 3.5f,
+                                            "",\n                                            wheelSectorTime(lap?.sector2),\n                                            Modifier.weight(1f),\n                                            valueSize = 6.2f,
                                             valueColor = Color(0xFFDAE7F4)
                                         )
                                     }
@@ -1494,91 +1484,63 @@ private fun RedBullSteeringWheelPanel(
                                                 "SPEED",
                                                 speed.roundToInt().toString(),
                                                 Modifier.weight(1f),
-                                                valueSize = 3.5f,
-                                                valueColor = Color(0xFF8FC7FF)
+                                                valueSize = 5.7f,\n                                                valueColor = Color(0xFF8FC7FF)
                                             )
                                             WheelDisplayCell(
-                                                "LAP",
-                                                lap?.number?.toString() ?: "--",
-                                                Modifier.weight(1f),
-                                                valueSize = 3.5f
+                                                "LAP",\n                                                lap?.number?.toString() ?: "--",\n                                                Modifier.weight(1f),\n                                                valueSize = 5.7f
                                             )
                                         }
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                             WheelDisplayCell(
                                                 "",
-                                                "--.-°",
-                                                Modifier.weight(1f),
-                                                valueSize = 3.5f,
-                                                valueColor = Color(0xFFFFD08A)
+                                                "--.-°",\n                                                Modifier.weight(1f),\n                                                valueSize = 5.2f,\n                                                valueColor = Color(0xFFFFD08A)
                                             )
                                             WheelDisplayCell(
                                                 "",
-                                                "--.-°",
-                                                Modifier.weight(1f),
-                                                valueSize = 3.5f,
-                                                valueColor = Color(0xFFFFD08A)
+                                                "--.-°",\n                                                Modifier.weight(1f),\n                                                valueSize = 5.2f,\n                                                valueColor = Color(0xFFFFD08A)
                                             )
                                         }
                                         WheelDisplayCell(
                                             "GEAR",
                                             if (gear > 0) gear.toString() else "N",
-                                            Modifier.weight(1f).fillMaxHeight(),
-                                            valueSize = 6.2f,
+                                            Modifier.weight(1f).fillMaxHeight(),\n                                            valueSize = 8.0f,
                                             valueColor = Color.White
                                         )
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                             WheelDisplayCell(
                                                 "",
-                                                "--.-°",
-                                                Modifier.weight(1f),
-                                                valueSize = 3.5f,
-                                                valueColor = Color(0xFFFFD08A)
+                                                "--.-°",\n                                                Modifier.weight(1f),\n                                                valueSize = 5.2f,\n                                                valueColor = Color(0xFFFFD08A)
                                             )
                                             WheelDisplayCell(
                                                 "",
-                                                "--.-°",
-                                                Modifier.weight(1f),
-                                                valueSize = 3.5f,
-                                                valueColor = Color(0xFFFFD08A)
+                                                "--.-°",\n                                                Modifier.weight(1f),\n                                                valueSize = 5.2f,\n                                                valueColor = Color(0xFFFFD08A)
                                             )
                                         }
                                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                                             WheelDisplayCell(
-                                                "BIAS",
+                                                "BB",
                                                 "--.-%",
                                                 Modifier.weight(1f),
                                                 valueSize = 3.5f
                                             )
                                             WheelDisplayCell(
-                                                "FUEL",
-                                                "--.- kg",
-                                                Modifier.weight(1f),
-                                                valueSize = 3.5f
+                                                "",
+                                                "--.- kg",\n                                                Modifier.weight(1f),\n                                                valueSize = 4.0f
                                             )
                                         }
                                     }
 
                                     Row(modifier = Modifier.weight(0.25f)) {
                                         WheelDisplayCell(
-                                            "DRS",
-                                            if (drsActive) "OPEN" else "OFF",
-                                            Modifier.weight(1f),
-                                            valueSize = 3.5f,
+                                            "DRS",\n                                            if (drsActive) "OPEN" else "OFF",\n                                            Modifier.weight(1f),\n                                            valueSize = 5.3f,
                                             valueColor = if (drsActive) Color(0xFF63E6A2) else Color(0xFFCED5DE)
                                         )
                                         WheelDisplayCell(
-                                            "LAP TIME",
-                                            wheelLapTime(lapElapsedSeconds),
-                                            Modifier.weight(1.2f),
-                                            valueSize = 3.5f,
+                                            "",\n                                            wheelLapTime(lapElapsedSeconds),\n                                            Modifier.weight(1.2f),\n                                            valueSize = 5.1f,
                                             valueColor = Color(0xFFFFD08A)
                                         )
                                         WheelDisplayCell(
-                                            "ERS",
-                                            "--%",
-                                            Modifier.weight(1f),
-                                            valueSize = 3.5f
+                                            "ERS",\n                                            "--%",\n                                            Modifier.weight(1f),\n                                            valueSize = 5.3f
                                         )
                                     }
                                 }
