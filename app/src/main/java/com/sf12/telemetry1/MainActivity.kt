@@ -1529,7 +1529,7 @@ private fun RedBullSteeringWheelPanel(
                                 )
                             } else {
                                 Text(
-                                    "RB21 steering-wheel image could not be loaded.",
+                                    "Steering-wheel image could not be loaded.",
                                     color = Color.White,
                                     fontSize = 10.sp
                                 )
@@ -1720,7 +1720,8 @@ private fun RedBullSteeringWheelPanel(
             }
         }
         Text(
-            "RB21 WHEEL · 15-FIELD DISPLAY · FIXED LAYOUT DURING ROTATION",
+            if (isFerrari) "FERRARI WHEEL · PRE-2024 PLACEHOLDER · LIVE STEERING TELEMETRY"
+            else "RB21 WHEEL · 15-FIELD DISPLAY · FIXED LAYOUT DURING ROTATION",
             color = Color(0xFF8DADE0),
             fontSize = 8.sp,
             fontWeight = FontWeight.Bold,
