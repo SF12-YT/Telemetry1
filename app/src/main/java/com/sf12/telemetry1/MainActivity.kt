@@ -1400,14 +1400,16 @@ private fun RedBullSteeringWheelPanel(
     raceControlEvents: List<RaceControlEvent>,
     isRaceSession: Boolean
 ) {
-    if (driver?.teamName?.contains("Red Bull", ignoreCase = true) != true) {
+    val isRedBull = driver?.teamName?.contains("Red Bull", ignoreCase = true) == true
+    val isFerrari = driver?.teamName?.contains("Ferrari", ignoreCase = true) == true
+    if (!isRedBull && !isFerrari) {
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF10151D)),
             shape = RoundedCornerShape(14.dp)
         ) {
             Text(
-                "This steering-wheel preset is Red Bull only. Select a Red Bull driver to view it.",
+                "Steering-wheel artwork is currently available for Red Bull and Ferrari drivers.",
                 modifier = Modifier.padding(16.dp),
                 color = TextMuted,
                 fontSize = 12.sp
@@ -1463,16 +1465,21 @@ private fun RedBullSteeringWheelPanel(
     ).toFloat().coerceIn(-90f, 90f)
     val drsActive = drs in listOf(10, 12, 14)
     val context = LocalContext.current
-    val wheelImage = remember(context) {
+    val wheelAssetName = if (isFerrari) "SCUDERIA-FERRARI-SW.png" else "RED-BULL-SW.png"
+    val wheelImage = remember(context, wheelAssetName) {
         runCatching {
-            context.assets.open("RED-BULL-SW.png").use { input ->
+            context.assets.open(wheelAssetName).use { input ->
                 BitmapFactory.decodeStream(input)?.asImageBitmap()
             }
         }.getOrNull()
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionHeading("STEERING WHEEL", "Red Bull 2022 · $year · ${driver.acronym}")
+        SectionHeading(
+            "STEERING WHEEL",
+            (if (isFerrari) "Ferrari · pre-2024 placeholder" else "Red Bull 2022") +
+                " · $year · ${driver.acronym}"
+        )
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF10151D)),
@@ -1483,7 +1490,7 @@ private fun RedBullSteeringWheelPanel(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val imageAspect = 1914f / 842f
+                val imageAspect = wheelImage?.let { it.width.toFloat() / it.height.toFloat() } ?: (1914f / 842f)
                 val imageScale = 0.60f
                 // Keep the viewport a fixed square-plus-margin at every steering angle.
                 // This reserves the full 90° rotated width once, without angle-driven reflow.
@@ -1512,21 +1519,23 @@ private fun RedBullSteeringWheelPanel(
                                     contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                                     filterQuality = FilterQuality.High
                                 )
-                                RedBullRevLights(
-                                    rpm = rpm,
-                                    lapPeakRpm = lapPeakRpm,
-                                    modifier = Modifier
-                                        .offset(
-                                            x = wheelImageWidth * 0.389f,
-                                            y = wheelImageHeight * 0.0683f
-                                        )
-                                        .width(wheelImageWidth * 0.222f)
-                                        .height(wheelImageHeight * 0.043f)
-                                )
-                                RedBullRaceControlLeds(
-                                    flag = wheelRaceFlag?.flag,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                if (isRedBull) {
+                                    RedBullRevLights(
+                                        rpm = rpm,
+                                        lapPeakRpm = lapPeakRpm,
+                                        modifier = Modifier
+                                            .offset(
+                                                x = wheelImageWidth * 0.389f,
+                                                y = wheelImageHeight * 0.0683f
+                                            )
+                                            .width(wheelImageWidth * 0.222f)
+                                            .height(wheelImageHeight * 0.043f)
+                                    )
+                                    RedBullRaceControlLeds(
+                                        flag = wheelRaceFlag?.flag,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             } else {
                                 Text(
                                     "Steering-wheel image could not be loaded.",
@@ -1535,8 +1544,9 @@ private fun RedBullSteeringWheelPanel(
                                 )
                             }
 
-                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                Column(
+                            if (isRedBull) {
+                                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                    Column(
                                     // Match the actual pale LCD panel in RED-BULL-SW.png:
                                     // source image 1914x842, panel bounds x=766..1147, y=116..343.
                                     modifier = Modifier.offset(
@@ -1665,6 +1675,7 @@ private fun RedBullSteeringWheelPanel(
                                             Modifier.weight(1f),
                                             valueSize = 5.3f
                                         )
+                                    }
                                     }
                                 }
                             }
