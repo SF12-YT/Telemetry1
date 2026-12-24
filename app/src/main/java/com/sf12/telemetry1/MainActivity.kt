@@ -254,6 +254,7 @@ private fun Telemetry1App() {
     var brakeCalibrationEntry by remember { mutableStateOf<CachedCalibrationEntryV398?>(null) }
     var brakeCalibration by remember { mutableStateOf(BrakeCalibration.fallback()) }
     var brakeCalibrationBusy by remember { mutableStateOf(false) }
+    var sessionMaxSpeed by remember { mutableStateOf(0.0) }
     var selectedYear by remember { mutableIntStateOf(2025) }
 
     var meetings by remember { mutableStateOf(emptyList<Meeting>()) }
@@ -528,11 +529,13 @@ private fun Telemetry1App() {
         if (session == null || driver == null || laps.isEmpty()) {
             brakeCalibrationEntry = null
             brakeCalibration = BrakeCalibration.fallback()
+            sessionMaxSpeed = 0.0
             brakeCalibrationBusy = false
             return@LaunchedEffect
         }
 
         brakeCalibrationEntry = null
+        sessionMaxSpeed = 0.0
         brakeCalibration = BrakeCalibration.fallback()
         brakeCalibrationBusy = true
         try {
@@ -549,6 +552,7 @@ private fun Telemetry1App() {
                     }
                 }.awaitAll()
             }
+            sessionMaxSpeed = sessionSamples.asSequence().flatten().maxOfOrNull { it.speed } ?: 0.0
             val resolvedEntry = withContext(Dispatchers.Default) {
                 postLoadBrakingPipeline.resolveCalibration(
                     scope = CalibrationScopeKeyV398(
@@ -1183,6 +1187,7 @@ private fun Telemetry1App() {
                 position = playbackPosition,
                 driver = selectedDriver,
                 lap = selectedLap,
+                sessionMaxSpeed = sessionMaxSpeed,
                 benchmarks = sectorBenchmarks,
                 raceControlEvents = raceControlEvents,
                 isRaceSession = selectedSession?.name?.uppercase() == "RACE" ||
@@ -2630,6 +2635,7 @@ private fun BottomTelemetryDock(
     position: Float,
     driver: F1Driver?,
     lap: F1Lap?,
+    sessionMaxSpeed: Double,
     benchmarks: SectorBenchmarks,
     raceControlEvents: List<RaceControlEvent>,
     isRaceSession: Boolean,
@@ -2648,7 +2654,14 @@ private fun BottomTelemetryDock(
     val rpm = (a.rpm + (b.rpm - a.rpm) * fraction).roundToInt()
     val gear = if (fraction < 0.5f) a.gear else b.gear
     val residualDeceleration = if (fraction < 0.5f) a.residualDecelerationG ?: 0.0 else b.residualDecelerationG ?: 0.0
-    val brakingUtilisation = if (fraction < 0.5f) a.brakingUtilisationPct ?: 0.0 else b.brakingUtilisationPct ?: 0.0
+    val brakeA = a.brakingUtilisationPct
+    val brakeB = b.brakingUtilisationPct
+    val brakingUtilisation = when {
+        brakeA != null && brakeB != null -> brakeA + (brakeB - brakeA) * fraction
+        brakeA != null -> brakeA
+        brakeB != null -> brakeB
+        else -> 0.0
+    }
     val hasBrakeEstimate = a.residualDecelerationG != null || b.residualDecelerationG != null
     val brakeUtilisationAvailable = a.brakingUtilisationPct != null || b.brakingUtilisationPct != null
     val brakeUtilisationFraction = (brakingUtilisation / 100.0).toFloat().coerceIn(0f, 1f)
@@ -2702,10 +2715,21 @@ private fun BottomTelemetryDock(
         shape = RoundedCornerShape(13.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 12.dp)
     ) {
-        Column(
+        Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            TimingTelemetryGauge(
+                speed = speed,
+                sessionMaximumSpeed = sessionMaxSpeed,
+                brakingUtilisation = brakingUtilisation,
+                brakeAvailable = brakeUtilisationAvailable
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp), modifier = Modifier.weight(1.15f)) {
                     Text(driver?.acronym ?: "DRIVER", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
@@ -2788,6 +2812,70 @@ private fun BottomTelemetryDock(
                 Text("S3  ${sectorLabel[2]}", color = sectorColour[2], fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 Text(lap?.let { formatLapTime(it.durationSeconds) } ?: "—", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Black)
             }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimingTelemetryGauge(
+    speed: Double,
+    sessionMaximumSpeed: Double,
+    brakingUtilisation: Double,
+    brakeAvailable: Boolean
+) {
+    val speedProgress = if (sessionMaximumSpeed > 0.0) {
+        (speed / sessionMaximumSpeed).toFloat().coerceIn(0f, 1f)
+    } else 0f
+    val brakeProgress = if (brakeAvailable) (brakingUtilisation / 100.0).toFloat().coerceIn(0f, 1f) else 0f
+    Box(
+        modifier = Modifier.size(174.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val outerInset = 8.dp.toPx()
+            val outerSize = androidx.compose.ui.geometry.Size(size.width - outerInset * 2f, size.height - outerInset * 2f)
+            drawArc(
+                color = Color(0xFF26352F), startAngle = 135f, sweepAngle = 270f,
+                useCenter = false,
+                topLeft = androidx.compose.ui.geometry.Offset(outerInset, outerInset),
+                size = outerSize,
+                style = Stroke(width = 11.dp.toPx(), cap = StrokeCap.Round)
+            )
+            drawArc(
+                color = Color(0xFF35D98A), startAngle = 135f, sweepAngle = 270f * speedProgress,
+                useCenter = false,
+                topLeft = androidx.compose.ui.geometry.Offset(outerInset, outerInset),
+                size = outerSize,
+                style = Stroke(width = 11.dp.toPx(), cap = StrokeCap.Round)
+            )
+            val innerInset = 37.dp.toPx()
+            val innerSize = androidx.compose.ui.geometry.Size(size.width - innerInset * 2f, size.height - innerInset * 2f)
+            drawArc(
+                color = Color(0xFF45272B), startAngle = 135f, sweepAngle = 270f,
+                useCenter = false,
+                topLeft = androidx.compose.ui.geometry.Offset(innerInset, innerInset),
+                size = innerSize,
+                style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
+            )
+            if (brakeAvailable) {
+                drawArc(
+                    color = Color(0xFFFF454D), startAngle = 135f, sweepAngle = 270f * brakeProgress,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(innerInset, innerInset),
+                    size = innerSize,
+                    style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text(speed.roundToInt().toString(), color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Black)
+            Text("KM/H", color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+            Spacer(Modifier.height(7.dp))
+            Text(
+                if (brakeAvailable) String.format(Locale.US, "BRAKE %.0f%%", brakingUtilisation) else "BRAKE —",
+                color = Color(0xFFFF656C), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold
+            )
         }
     }
 }
