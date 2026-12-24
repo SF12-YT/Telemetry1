@@ -2,7 +2,7 @@ name: Android build
 
 on:
   push:
-    branches: [ "main", "fix/v3.9.8-braking-concurrency-verified" ]
+    branches: [ "main", "fix/v3.9.8-braking-concurrency-verified", "feature/fp-qualifying-analysis-graphs" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
@@ -28,6 +28,52 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+
+      - name: Run steering archive audit regression tests
+        run: python -m unittest discover -s tools -p 'test_*.py'
+
+      - name: Audit archived steering telemetry (diagnostic only)
+        run: |
+          python -m py_compile tools/audit_steering_archive.py
+          mkdir -p /tmp/steering-audit
+          for year in 2018 2021 2025; do
+            url="https://raw.githubusercontent.com/TracingInsights/${year}/main/Abu%20Dhabi%20Grand%20Prix/Practice%201/VER/1_tel.json"
+            file="/tmp/steering-audit/${year}-abu-dhabi-ver-lap1.json"
+            curl --fail --location --silent --show-error "$url" --output "$file"
+            echo "===== TracingInsights/${year} ====="
+            python tools/audit_steering_archive.py "$file" --year "$year" --session "Abu Dhabi Grand Prix / Practice 1" --driver VER --lap 1
+          done
+
+          echo "===== Nine clean PB qualifying laps ====="
+          while IFS='|' read -r year circuit driver lap length; do
+            encoded_circuit="${circuit// /%20}"
+            url="https://raw.githubusercontent.com/TracingInsights/${year}/main/${encoded_circuit}/Qualifying/${driver}/${lap}_tel.json"
+            file="/tmp/steering-audit/${year}-${driver}-lap${lap}-pb.json"
+            curl --fail --location --silent --show-error "$url" --output "$file"
+            echo "===== ${year} ${circuit} ${driver} lap ${lap}; expected ${length} m ====="
+            circuit_slug="$(printf '%s' "$circuit" | tr '[:upper:]' '[:lower:]' | tr ' ' '-')"
+            report="/tmp/steering-audit/${year}-${circuit_slug}-${driver}-lap${lap}-pb-report.json"
+            python tools/audit_steering_archive.py "$file" --year "$year" --session "Qualifying" --driver "$driver" --lap "$lap" --expected-lap-length-m "$length" > "$report"
+            python -c 'import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps({"samples":r["sample_count"],"aligned":r["aligned_sample_count"],"valid":r["valid_geometry_sample_count"],"xy_ratio":r["geometry"]["xy_to_distance_ratio"],"median_dt_s":r["sampling"]["median_dt_s"],"p95_dt_s":r["sampling"]["p95_dt_s"],"max_dt_s":r["sampling"]["max_dt_s"],"coverage_fraction":r["continuity"]["coverage_fraction"],"leading_missing_m":r["continuity"]["leading_missing_range"],"internal_missing_ranges":r["continuity"]["internal_missing_ranges"],"trailing_missing_m":r["continuity"]["trailing_missing_range"],"temporal_boundaries":r["continuity"]["temporal_boundaries"],"data_boundaries":r["continuity"]["data_boundaries"],"classification":r["coverage"]["classification"],"full_lap_verified":r["coverage"]["full_lap_verified"],"curvature_windows":r["curvature_multi_window_diagnostic_only"]["windows"]},sort_keys=True))' "$report"
+          done <<'PB_LAPS'
+          2018|Abu Dhabi Grand Prix|HAM|17|5554
+          2018|Monaco Grand Prix|HAM|21|3337
+          2021|Abu Dhabi Grand Prix|VER|15|5281
+          2021|Monaco Grand Prix|VER|18|3337
+          2021|Italian Grand Prix|VER|15|5793
+          2025|Abu Dhabi Grand Prix|VER|17|5281
+          2025|Monaco Grand Prix|VER|17|3337
+          2025|Australian Grand Prix|VER|16|5278
+          2025|Bahrain Grand Prix|VER|16|5412
+          PB_LAPS
+
+      - name: Upload steering curvature diagnostic reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: steering-curvature-diagnostics
+          path: /tmp/steering-audit/*-pb-report.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest

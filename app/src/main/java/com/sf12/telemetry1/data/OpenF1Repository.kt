@@ -1,5 +1,6 @@
 package com.sf12.telemetry1.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -226,6 +227,9 @@ data class F1Lap(
 
 data class GridDriverTelemetry(val driver: F1Driver, val points: List<TelemetryPoint>)
 
+data class DriverPositionSample(val timestampMillis: Long, val position: Int)
+data class DriverPositionSeries(val driver: F1Driver, val points: List<DriverPositionSample>)
+
 data class TelemetryPoint(
     val date: Instant,
     val speed: Double,
@@ -234,6 +238,7 @@ data class TelemetryPoint(
     val throttle: Double,
     val brake: Boolean,
     val drs: Int,
+    val steeringAngle: Double? = null,
     val x: Double? = null,
     val y: Double? = null,
     val distance: Double? = null,
@@ -639,6 +644,30 @@ class TelemetryRepository {
         }.awaitAll().filterNotNull()
     }
 
+    suspend fun getAllDriverPositions(sessionKey: Int): List<DriverPositionSeries> = coroutineScope {
+        val sessionDrivers = driversBySession[sessionKey] ?: getDrivers(sessionKey)
+        val semaphore = Semaphore(4)
+        sessionDrivers.map { driver ->
+            async {
+                semaphore.withPermit {
+                    try {
+                        val driverLaps = getLaps(sessionKey, driver.number)
+                        val samples = driverLaps.mapNotNull { lap ->
+                            lap.position?.let { position ->
+                                DriverPositionSample(lap.dateStart.toEpochMilli(), position)
+                            }
+                        }.sortedBy { it.timestampMillis }
+                        DriverPositionSeries(driver, samples).takeIf { it.points.isNotEmpty() }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+        }.awaitAll().filterNotNull()
+    }
+
     suspend fun getTelemetry(
         sessionKey: Int,
         driverNumber: Int,
@@ -655,6 +684,7 @@ class TelemetryRepository {
         val throttle = tel.optJSONArray("throttle")
         val brake = tel.optJSONArray("brake")
         val drs = tel.optJSONArray("drs")
+        val steering = tel.optJSONArray("steering")
         val x = tel.optJSONArray("x")
         val y = tel.optJSONArray("y")
         val distance = tel.optJSONArray("distance")
@@ -682,6 +712,7 @@ class TelemetryRepository {
                         throttle = throttle?.numberAt(i) ?: 0.0,
                         brake = (brake?.numberAt(i) ?: 0.0) != 0.0,
                         drs = (drs?.numberAt(i) ?: 0.0).toInt(),
+                        steeringAngle = steering?.numberAt(i),
                         x = x?.numberAt(i),
                         y = y?.numberAt(i),
                         distance = distance?.numberAt(i),
