@@ -1091,6 +1091,29 @@ private fun Telemetry1App() {
                             )
                         }
                         item {
+                            BottomTelemetryDock(
+                                points = telemetry,
+                                position = playbackPosition,
+                                driver = selectedDriver,
+                                lap = selectedLap,
+                                sessionMaxSpeed = sessionMaxSpeed,
+                                benchmarks = sectorBenchmarks,
+                                raceControlEvents = raceControlEvents,
+                                isRaceSession = selectedSession?.name?.uppercase() == "RACE" ||
+                                    selectedSession?.name?.uppercase() == "SPRINT",
+                                elapsedSeconds = run {
+                                    val p = playbackPosition.coerceIn(0f, telemetry.lastIndex.toFloat())
+                                    val lo = p.toInt()
+                                    val hi = (lo + 1).coerceAtMost(telemetry.lastIndex)
+                                    val fraction = p - lo
+                                    val a = telemetry[lo].date.toEpochMilli()
+                                    val b = telemetry[hi].date.toEpochMilli()
+                                    (a + ((b - a) * fraction).toLong() - telemetry.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        item {
                             PlaybackPanel(
                                 points = telemetry,
                                 position = playbackPosition,
@@ -1180,29 +1203,6 @@ private fun Telemetry1App() {
                     fontSize = 9.sp
                 )
             }
-        }
-        if (telemetry.isNotEmpty() && selectedLap != null && selectedPage == AppPage.TIMING) {
-            BottomTelemetryDock(
-                points = telemetry,
-                position = playbackPosition,
-                driver = selectedDriver,
-                lap = selectedLap,
-                sessionMaxSpeed = sessionMaxSpeed,
-                benchmarks = sectorBenchmarks,
-                raceControlEvents = raceControlEvents,
-                isRaceSession = selectedSession?.name?.uppercase() == "RACE" ||
-                    selectedSession?.name?.uppercase() == "SPRINT",
-                elapsedSeconds = run {
-                    val p = playbackPosition.coerceIn(0f, telemetry.lastIndex.toFloat())
-                    val lo = p.toInt()
-                    val hi = (lo + 1).coerceAtMost(telemetry.lastIndex)
-                    val fraction = p - lo
-                    val a = telemetry[lo].date.toEpochMilli()
-                    val b = telemetry[hi].date.toEpochMilli()
-                    (a + ((b - a) * fraction).toLong() - telemetry.first().date.toEpochMilli()).coerceAtLeast(0L) / 1000.0
-                },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 116.dp)
-            )
         }
         Column(modifier = Modifier.align(Alignment.BottomCenter)) {
             if (telemetry.isNotEmpty() && selectedLap != null) {
